@@ -64,7 +64,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The label the dashboard and the rules quote. */
-export const MODEL_VERSION = 'radar-4-loo';
+export const MODEL_VERSION = 'radar-5-ledger';
 
 /**
  * One row's ceiling on implied value. The gate bounds implied_value_usd at 1e17; this stays a decade
@@ -158,6 +158,32 @@ export interface GhostRow {
   tvl_usd: number;
 }
 
+/** One line of the 758 ledger: a protocol, the bucket it falls in, and the figures behind it. */
+export interface LedgerRow {
+  slug: string;
+  name: string;
+  bucket: 'ranked' | 'token recorded' | 'exchange' | 'product' | 'below cap';
+  tvl_usd: number;
+  mcap_usd: number | null;
+  rank: number | null;
+}
+
+/** The economics of one farm plan, on the cover: what a position ties up, spends and can expect. */
+export interface FarmEconomics {
+  slug: string;
+  name: string;
+  capital_usd: number;
+  gas_setup_usd: number;
+  gas_weekly_usd: number;
+  gas_exit_usd: number;
+  hold_days: number;
+  weeks: number;
+  gas_total_usd: number;
+  cost_total_usd: number;
+  expected_points_usd: number | null;
+  ratio: number | null;
+}
+
 /** The accounting of the snapshot: every protocol is one of these, and they sum to the total. */
 export interface Reconciliation {
   protocols: number;
@@ -236,6 +262,8 @@ export interface RadarData {
   calibration: Calibration;
   ghosts: GhostRow[];
   ghost_count: number;
+  ledger: LedgerRow[];
+  farm_economics: FarmEconomics;
 }
 
 /** The snapshot is not one this model can score. */
@@ -441,6 +469,37 @@ function actionFor(p: SnapshotProtocol, capital: number, chain: string): string 
   return `Deposit $${capital} of USDC into ${name} on ${chain} and keep the position open.`;
 }
 
+/**
+ * The economics of one position: the capital it ties up, the gas it spends and the hold it keeps.
+ * Gas is the plan's own figures: $8 or $4 for the setup and exit, about $2 a week. The points value
+ * is only filled where the protocol's market cap is a fact, so the ratio is never a guess.
+ */
+export function farmEconomics(p: SnapshotProtocol, age: number | null): FarmEconomics {
+  const capital = capitalFor(p);
+  const hold = holdDaysFor(age);
+  const gasSetup = capital >= 150 ? 8 : 4;
+  const gasExit = gasSetup;
+  const weeks = Math.max(1, Math.ceil(hold / 7));
+  const gasWeekly = 2;
+  const gasTotal = gasSetup + gasExit + weeks * gasWeekly;
+  const expected = p.mcap_usd !== null && p.mcap_usd > 0 ? p.mcap_usd : null;
+  const cost = capital + gasTotal;
+  return {
+    slug: p.slug,
+    name: p.name,
+    capital_usd: capital,
+    gas_setup_usd: gasSetup,
+    gas_weekly_usd: gasWeekly,
+    gas_exit_usd: gasExit,
+    hold_days: hold,
+    weeks,
+    gas_total_usd: gasTotal,
+    cost_total_usd: cost,
+    expected_points_usd: expected,
+    ratio: expected === null ? null : Math.round((expected / cost) * 100) / 100,
+  };
+}
+
 /** A day of the plan, dated from the snapshot: "2026-11-21 (day 7)", or just the offset with no date. */
 function dayOf(asOf: string, offset: number): string {
   const base = Date.parse(`${asOf}T00:00:00Z`);
@@ -514,6 +573,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
   const live = liveRows(snapshot);
   const watch = new Set(snapshot.watchlist);
   const ghosts = ghostRows(snapshot);
+  const lead = board[0];
   const radar: RadarData = {
     as_of: snapshot.as_of,
     source: snapshot.source,
@@ -531,6 +591,10 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     calibration: calibrate(board, snapshot),
     ghosts,
     ghost_count: ghosts.length,
+    ledger: ledgerRows(snapshot, board),
+    farm_economics: lead
+      ? farmEconomics(snapshot.protocols.find((p) => p.slug === lead.slug)!, lead.age_days)
+      : farmEconomics(snapshot.protocols[0]!, null),
   };
   return { board, radar };
 }
@@ -553,6 +617,20 @@ export function reconcile(snapshot: Snapshot, board: BoardRow[]): Reconciliation
   }
   counts.reconciled = counts.ranked + counts.token_recorded + counts.exchange + counts.product + counts.below_cap === counts.protocols;
   return counts;
+}
+
+/**
+ * The 758 ledger: every protocol once, by bucket, in the board's order where it is ranked and by
+ * TVL elsewhere. It is the reconciliation as a list of names, so the counts can be checked one by one.
+ */
+export function ledgerRows(snapshot: Snapshot, board: BoardRow[]): LedgerRow[] {
+  const rank = new Map(board.map((r) => [r.slug, r.rank] as const));
+  const rows = snapshot.protocols.map((p): LedgerRow => {
+    const r = rank.get(p.slug);
+    const bucket: LedgerRow['bucket'] = r !== undefined ? 'ranked' : p.category === 'CEX' ? 'exchange' : hasTokenRecord(p) ? 'token recorded' : !isRankable(p) ? 'product' : 'below cap';
+    return { slug: p.slug, name: p.name, bucket, tvl_usd: p.tvl_usd, mcap_usd: p.mcap_usd, rank: r ?? null };
+  });
+  return rows.sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity) || b.tvl_usd - a.tvl_usd || compareSlug(a.slug, b.slug));
 }
 
 /** The ghost tokens: a symbol on record with no CoinGecko id, listed by TVL. The model never prices one as launched. */

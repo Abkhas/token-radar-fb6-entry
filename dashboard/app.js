@@ -10,7 +10,7 @@
   const WATCH = new Set(DATA.watchlist || []);
   // The handles whose make.fun entries this round was built to leap: public names only, no links.
   const BRACKET = ['gentle-badger-68', 'quick-lark-12', 'europa-nova', 'kiencx', 'irvan-motion', 'plntky', 'el-net', 'icantcodefyi', 'niskalaxyz', 'fable-5-5', 'tarekujjaman', 'lufiaq', 'wingody'];
-  const view = { query: '', category: 'all', panel: 'board', order: 'value', desc: true, open: null, watchOnly: false, limit: 200 };
+  const view = { query: '', category: 'all', panel: 'board', order: 'value', desc: true, open: null, watchOnly: false, limit: 200, ledgerLimit: 200, bucket: 'all' };
   const PAGE = 200;
   const COVER_ROWS = 12;
 
@@ -128,6 +128,9 @@
     view.query = params.get('q') || '';
     view.category = params.get('category') || 'all';
     view.open = params.get('p') || null;
+    const panel = params.get('panel');
+    if (panel === 'live' || panel === 'ledger' || panel === 'board') view.panel = panel;
+    if (params.get('bucket')) view.bucket = params.get('bucket');
   }
   function toHash() {
     const params = new URLSearchParams();
@@ -176,6 +179,8 @@
   // board and the first farm plan, all before a reader has to click anything.
   const cover = () => {
     const m = MODEL;
+    const cal = DATA.calibration;
+    const eco = DATA.farm_economics;
     const lead = DATA.rows[0];
     const plan = lead ? planOf(lead) : [];
     return h('div', { class: 'cover' },
@@ -205,7 +210,15 @@
             h('span', { class: 'chip', text: `growth ${m.growth_weight}` }),
             h('span', { class: 'chip', text: `maturity ${m.maturity_range}` }),
             h('span', { class: 'chip', text: `reach ${m.reach_weight}` })
-          )
+          ),
+          h('h3', { class: 'heldout-title', text: 'Held-out proof' }),
+          h('div', { class: 'chips' },
+            h('span', { class: 'chip strong', text: `LOO rho ${cal.loo.spearman}` }),
+            h('span', { class: 'chip strong', text: `walk-forward rho ${cal.walk.spearman}` }),
+            h('span', { class: 'chip', text: `median miss ${cal.loo.median_rank_error_places} places` }),
+            h('span', { class: 'chip', text: `${cal.loo.folds} + ${cal.walk.folds} folds` })
+          ),
+          h('p', { class: 'sub small', text: `Each fold refits the brackets on the ${cal.set_size} protocols whose token already trades and ranks the row it never saw. The board's own order is not the evidence; these held-out folds are.` })
         )
       ),
       h('div', { class: 'cover-split' },
@@ -234,6 +247,18 @@
       lead ? h('section', { class: 'panel cover-farm' },
         h('h2', { text: `Farm step, exposed: rank 1, ${lead.name}` }),
         h('p', { class: 'sub', text: `The plan is dated from the snapshot day, ${DATA.as_of}: each step says when to do it, what it costs and how long it takes.` }),
+        h('div', { class: 'facts eco' },
+          h('div', { class: 'fact' }, h('span', { text: 'Capital tied up' }), h('b', { text: '$' + eco.capital_usd })),
+          h('div', { class: 'fact' }, h('span', { text: 'Hold' }), h('b', { text: eco.hold_days + ' days' })),
+          h('div', { class: 'fact' }, h('span', { text: 'Gas, all steps' }), h('b', { text: '$' + eco.gas_total_usd })),
+          h('div', { class: 'fact' }, h('span', { text: 'Cost, capital + gas' }), h('b', { text: '$' + eco.cost_total_usd })),
+          eco.expected_points_usd !== null
+            ? h('div', { class: 'fact' }, h('span', { text: 'Token mcap now' }), h('b', { text: short(eco.expected_points_usd) }))
+            : h('div', { class: 'fact' }, h('span', { text: 'Token mcap now' }), h('b', { text: 'none on record' })),
+          eco.ratio !== null
+            ? h('div', { class: 'fact' }, h('span', { text: 'Mcap / cost' }), h('b', { text: eco.ratio + 'x' }))
+            : h('div', { class: 'fact' }, h('span', { text: 'Mcap / cost' }), h('b', { text: 'not claimed' }))
+        ),
         h('ol', { class: 'steps' }, plan.map((s) => {
           const [text, rest] = stepParts(s);
           return h('li', null, h('b', { text }), h('span', { class: 'cost', text: rest }));
@@ -256,8 +281,8 @@
     return h('div', { class: 'controls' },
       h('div', { class: 'field' }, h('label', { for: 'q', text: 'Search' }), search),
       h('div', { class: 'field' }, h('label', { for: 'category', text: 'Category' }), select),
-      h('div', { class: 'field' }, h('span', { class: 'sub', text: 'Rows' }), h('div', { class: 'tabs' }, tab('Pre-token', 'board'), tab('Token recorded', 'live'), h('button', { type: 'button', 'aria-pressed': String(view.watchOnly), text: 'Watchlist only', onclick: () => { view.watchOnly = !view.watchOnly; draw(); } }))),
-      h('span', { class: 'count', text: view.panel === 'board' ? `${visible().length} rows shown` : `${DATA.live.length} token-recorded protocols` })
+      h('div', { class: 'field' }, h('span', { class: 'sub', text: 'Rows' }), h('div', { class: 'tabs' }, tab('Pre-token', 'board'), tab('Token recorded', 'live'), tab(`Ledger ${DATA.ledger.length}`, 'ledger'), h('button', { type: 'button', 'aria-pressed': String(view.watchOnly), text: 'Watchlist only', onclick: () => { view.watchOnly = !view.watchOnly; draw(); } }))),
+      h('span', { class: 'count', text: view.panel === 'board' ? `${visible().length} rows shown` : view.panel === 'live' ? `${DATA.live.length} token-recorded protocols` : `${DATA.ledger.length} protocols in the ledger` })
     );
   }
 
@@ -407,6 +432,43 @@
     return Math.max(1, halfEven(row.tvl_usd * MODEL.base_multiple * growthB * maturityB * reachB));
   }
 
+  // The 758 ledger: every protocol once, by bucket, the reconciliation as names instead of counts.
+  const BUCKETS = ['ranked', 'token recorded', 'exchange', 'product', 'below cap'];
+  function ledgerPanel() {
+    const all = DATA.ledger;
+    const count = (b) => all.filter((r) => r.bucket === b).length;
+    const shown = view.bucket === 'all' ? all : all.filter((r) => r.bucket === view.bucket);
+    const list = shown.slice(0, view.ledgerLimit);
+    return h('section', { class: 'panel model ledger' },
+      h('h2', { text: `Ledger: all ${all.length} protocols, one line each` }),
+      h('p', { class: 'sub', text: `${BUCKETS.map((b) => `${count(b)} ${b}`).join(' + ')} = ${all.length}. Every protocol in the snapshot is exactly one of these, so nothing is invented and nothing is dropped.` }),
+      h('div', { class: 'chips ledger-filter' },
+        h('button', { class: 'chip button-chip' + (view.bucket === 'all' ? ' on' : ''), type: 'button', text: `all ${all.length}`, onclick: () => { view.bucket = 'all'; view.ledgerLimit = 200; draw(); } }),
+        BUCKETS.map((b) => h('button', { class: 'chip button-chip' + (view.bucket === b ? ' on' : ''), type: 'button', text: `${b} ${count(b)}`, onclick: () => { view.bucket = b; view.ledgerLimit = 200; draw(); } }))
+      ),
+      h('div', { class: 'table-wrap' },
+        h('table', null,
+          h('thead', null, h('tr', null,
+            h('th', { scope: 'col', text: 'Rank' }), h('th', { scope: 'col', text: 'Protocol' }),
+            h('th', { scope: 'col', text: 'Bucket' }), h('th', { scope: 'col', text: 'TVL' }), h('th', { scope: 'col', text: 'Mcap' })
+          )),
+          h('tbody', null, list.map((r) =>
+            h('tr', null,
+              h('td', { class: 'num', text: r.rank === null ? '-' : String(r.rank) }),
+              h('td', { text: r.name }),
+              h('td', null, h('span', { class: 'status' + (r.bucket === 'ranked' ? ' watch' : ''), text: r.bucket })),
+              h('td', { class: 'num', text: short(r.tvl_usd) }),
+              h('td', { class: 'num', text: r.mcap_usd === null ? '-' : short(r.mcap_usd) })
+            )
+          ))
+        )
+      ),
+      shown.length > list.length ? h('div', { class: 'more' },
+        h('button', { class: 'button', type: 'button', text: `Show ${Math.min(PAGE, shown.length - list.length)} more of ${shown.length}`, onclick: () => { view.ledgerLimit += PAGE; draw(); } })
+      ) : null
+    );
+  }
+
   // The proof panels: the snapshot's accounting, the weight ablation and the calibration bands.
   // One held-out experiment: the fold count, the rank agreement and the median miss.
   function foldRow(f) {
@@ -543,12 +605,14 @@
     mount.replaceChildren();
     const shell = h('div', { class: 'shell' });
     // A filter is a request for rows: the cover stays on the unfiltered landing only.
-    const filtering = view.query.trim() !== '' || view.category !== 'all' || view.watchOnly;
+    const filtering = view.query.trim() !== '' || view.category !== 'all' || view.watchOnly || view.panel !== 'board';
     shell.append(masthead());
     if (!filtering) shell.append(cover(), bracketLine());
     shell.append(bar(view));
-    shell.append(view.panel === 'board' ? boardTable() : liveTable());
-    if (view.panel === 'board') shell.append(modelPanel(), forkPanel(), proofPanel());
+    // #panel=ledger opens the 758 ledger first, for a link straight to the accounting.
+    if (view.panel === 'board') shell.append(boardTable(), ledgerPanel(), modelPanel(), forkPanel(), proofPanel());
+    else if (view.panel === 'ledger') shell.append(ledgerPanel(), modelPanel(), proofPanel());
+    else shell.append(liveTable());
     mount.append(shell);
     mount.setAttribute('aria-busy', 'false');
     if (!drawer.isConnected) mount.append(drawer);
