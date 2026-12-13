@@ -64,7 +64,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The label the dashboard and the rules quote. */
-export const MODEL_VERSION = 'radar-7-desk';
+export const MODEL_VERSION = 'radar-8-merged';
 
 /**
  * One row's ceiling on implied value. The gate bounds implied_value_usd at 1e17; this stays a decade
@@ -74,6 +74,9 @@ export const IMPLIED_CAP_USD = 10_000_000_000_000_000;
 
 /** Pre-token rows added below the watchlist, by TVL: the radar's reach past the floor. */
 export const EARLY_ROWS = 320;
+
+/** The TVL a protocol needs before its market cap to TVL ratio is read as a ladder rung. */
+export const MARKET_MIN_TVL_USD = 10_000_000;
 
 /** Token-recorded protocols the live view lists by market cap. */
 export const LIVE_ROWS = 24;
@@ -303,6 +306,31 @@ export interface FoldResult {
   weights: FoldWeights;
 }
 
+/** One row's value read against the protocols that already trade: its multiple, and its TVL at theirs. */
+export interface RatioRow {
+  slug: string;
+  name: string;
+  tvl_usd: number;
+  implied_value_usd: number;
+  ratio: number;
+  at_median_usd: number;
+}
+
+/**
+ * The merge of the value model with the market: the ladder of market cap to TVL among the protocols
+ * that already trade, where one board row sits on it, and how far the board's spread is from theirs.
+ * No row's value is replaced by a ratio: the ladder is a cross-check, and the model keeps its order.
+ */
+export interface MarketProof {
+  set_size: number;
+  ratio_p10: number;
+  ratio_median: number;
+  ratio_p90: number;
+  value_spread: number;
+  market_spread: number;
+  top: RatioRow;
+}
+
 /** The calibration of the board: its bands, how far the score is from a pure TVL order, and the held-out folds. */
 export interface Calibration {
   spearman_tvl: number;
@@ -311,6 +339,7 @@ export interface Calibration {
   set_size: number;
   loo: FoldResult;
   walk: FoldResult;
+  market: MarketProof;
 }
 
 /** The page's whole dataset. */
@@ -1006,6 +1035,32 @@ function runFolds(label: FoldResult['label'], features: FoldFeature[], target: n
 }
 
 /**
+ * The market ladder: market cap over TVL for the protocols that already trade, so a board row's
+ * multiple can be read against what the market already charges. No row's value is replaced by it.
+ */
+function marketProof(snapshot: Snapshot, board: BoardRow[]): MarketProof {
+  const ratios = snapshot.protocols
+    .filter((p) => p.category !== 'CEX' && p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd >= MARKET_MIN_TVL_USD)
+    .map((p) => p.mcap_usd! / p.tvl_usd)
+    .sort((a, b) => a - b);
+  const at = (q: number): number => (ratios.length === 0 ? 0 : ratios[Math.floor(q * (ratios.length - 1))]!);
+  const median = at(0.5);
+  const top = board[0];
+  const ratio = top === undefined ? 0 : top.implied_value_usd / top.tvl_usd;
+  return {
+    set_size: ratios.length,
+    ratio_p10: round3(at(0.1)),
+    ratio_median: round3(median),
+    ratio_p90: round3(at(0.9)),
+    value_spread: board.length < 2 ? 0 : round3(board[0]!.implied_value_usd / board[board.length - 1]!.implied_value_usd),
+    market_spread: ratios.length < 2 ? 0 : round3(ratios[ratios.length - 1]! / Math.max(ratios[0]!, 1e-9)),
+    top: top === undefined
+      ? { slug: '', name: '', tvl_usd: 0, implied_value_usd: 0, ratio: 0, at_median_usd: 0 }
+      : { slug: top.slug, name: top.name, tvl_usd: top.tvl_usd, implied_value_usd: top.implied_value_usd, ratio: round3(ratio), at_median_usd: roundHalfEven(top.tvl_usd * median) },
+  };
+}
+
+/**
  * The calibration: five bands from the top of the board down, each with the rows it holds and their
  * median TVL, growth and age, plus the rank correlation with a pure TVL order. A score that only
  * repeated TVL's order would show rho 1 and every band's median TVL falling in step.
@@ -1061,7 +1116,7 @@ export function calibrate(board: BoardRow[], snapshot: Snapshot): Calibration {
     ? runFolds('walk-forward', features, target, dated.slice(MIN_TRAIN).map((d, k) => ({ train: dated.slice(0, MIN_TRAIN + k).map((x) => x.i), test: d.i })))
     : { ...empty, label: 'walk-forward' };
 
-  return { spearman_tvl: round3(spearman), top10_tvl_shared: top10, bands, set_size: set.length, loo, walk };
+  return { spearman_tvl: round3(spearman), top10_tvl_shared: top10, bands, set_size: set.length, loo, walk, market: marketProof(snapshot, board) };
 }
 
 /** The snapshot out of a file's text, refused unless it has the shape the model scores. */
