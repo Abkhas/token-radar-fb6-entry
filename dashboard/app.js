@@ -8,9 +8,13 @@
 
   const MODEL = DATA.model;
   const WATCH = new Set(DATA.watchlist || []);
+  // Every protocol's farm verdict, by slug: the cost floor is a fact, the net is not.
+  const VERDICT = new Map((DATA.farm_verdicts || []).map((v) => [v.slug, v]));
+  const STAKES = DATA.live_stakes || { protocols: 0, priced: 0, mcap_usd: 0, largest_name: null, largest_mcap_usd: null };
   // The handles whose make.fun entries this round was built to leap: public names only, no links.
   const BRACKET = ['gentle-badger-68', 'quick-lark-12', 'europa-nova', 'kiencx', 'irvan-motion', 'plntky', 'el-net', 'icantcodefyi', 'niskalaxyz', 'fable-5-5', 'tarekujjaman', 'lufiaq', 'wingody'];
-  const view = { query: '', category: 'all', panel: 'board', order: 'value', desc: true, open: null, watchOnly: false, limit: 200, ledgerLimit: 200, bucket: 'all' };
+  // points is the reader's assumption for one farm's points, in dollars; $0 shows the cost floor.
+  const view = { query: '', category: 'all', panel: 'board', order: 'value', desc: true, open: null, watchOnly: false, limit: 200, ledgerLimit: 200, bucket: 'all', points: 0 };
   const PAGE = 200;
   const COVER_ROWS = 12;
 
@@ -120,6 +124,28 @@
     return at >= 0 ? [s.slice(0, at), s.slice(at + 1)] : [s, ''];
   }
 
+  // The economics of a row's plan, the same arithmetic as lib/model.ts: hands-on work is the steps'
+  // own minutes (5 + 20 + 15 + 10 a week + 10 + 5 + 15), and the hold is counted apart from it.
+  function economicsOf(p) {
+    const capital = capitalOf(p);
+    const hold = holdOf(p.age_days);
+    const weeks = Math.max(1, Math.ceil(hold / 7));
+    const gas = (capital >= 150 ? 8 : 4) * 2 + weeks * 2;
+    const cost = capital + gas;
+    const hours = (70 + 10 * weeks) / 60;
+    const floor = Math.round(-cost / hours);
+    const perHour = Math.round((view.points - cost) / hours);
+    return { capital, hold, weeks, gas, cost, hours, floor, perHour, hoursHeld: hold * 24 };
+  }
+  const signed = (n) => (n > 0 ? '+' : n < 0 ? '-' : '') + '$' + Math.abs(n);
+  // One row's farm line: the verdict the model gives it, then the net an hour at the assumed points.
+  function farmText(p) {
+    const v = VERDICT.get(p.slug);
+    const e = economicsOf(p);
+    const verdict = v ? v.verdict : 'unpriced';
+    return `${verdict} · ${signed(e.perHour)}/h`;
+  }
+
   // The view's state lives in the URL hash, so a screenshot can deep-link a filter or a protocol.
   function fromHash() {
     const raw = window.location.hash.replace(/^#/, '');
@@ -131,6 +157,7 @@
     const panel = params.get('panel');
     if (panel === 'live' || panel === 'ledger' || panel === 'board') view.panel = panel;
     if (params.get('bucket')) view.bucket = params.get('bucket');
+    if (params.get('points') !== null) view.points = Math.max(0, Number(params.get('points')) || 0);
   }
   function toHash() {
     const params = new URLSearchParams();
@@ -192,7 +219,8 @@
             h('div', { class: 'fact' }, h('span', { text: 'Watchlist covered' }), h('b', { text: `${DATA.watchlist_size} / ${DATA.watchlist_size}` })),
             h('div', { class: 'fact' }, h('span', { text: 'Pre-token rows scored' }), h('b', { text: String(DATA.board_size) })),
             h('div', { class: 'fact' }, h('span', { text: 'Early rows beyond the floor' }), h('b', { text: String(DATA.early_size) })),
-            h('div', { class: 'fact' }, h('span', { text: 'Token-recorded set aside' }), h('b', { text: String(DATA.live_size) }))
+            h('div', { class: 'fact' }, h('span', { text: 'Live stakes, token-recorded' }), h('b', { text: `${STAKES.protocols} protocols, ${STAKES.priced} priced` })),
+            h('div', { class: 'fact' }, h('span', { text: 'Live market cap on record' }), h('b', { text: short(STAKES.mcap_usd) }))
           )
         ),
         h('div', { class: 'cover-model panel' },
@@ -257,8 +285,13 @@
             : h('div', { class: 'fact' }, h('span', { text: 'Token mcap now' }), h('b', { text: 'none on record' })),
           eco.ratio !== null
             ? h('div', { class: 'fact' }, h('span', { text: 'Mcap / cost' }), h('b', { text: eco.ratio + 'x' }))
-            : h('div', { class: 'fact' }, h('span', { text: 'Mcap / cost' }), h('b', { text: 'not claimed' }))
+            : h('div', { class: 'fact' }, h('span', { text: 'Mcap / cost' }), h('b', { text: 'not claimed' })),
+          h('div', { class: 'fact' }, h('span', { text: 'Hands-on work' }), h('b', { text: eco.hands_on_hours + ' hours' })),
+          h('div', { class: 'fact' }, h('span', { text: 'Cost floor' }), h('b', { text: signed(eco.floor_per_hour_usd) + '/hour' })),
+          h('div', { class: 'fact' }, h('span', { text: 'Break-even points' }), h('b', { text: '$' + eco.breakeven_points_usd })),
+          h('div', { class: 'fact' }, h('span', { text: 'Hours held' }), h('b', { text: String(eco.hours_held) }))
         ),
+        h('p', { class: 'sub verdict-line', text: `${eco.verdict}. Net an hour is ${signed(economicsOf(lead).perHour)} at ${short(view.points)} of points for one farm; at $0 that is the cost floor, not a forecast.` }),
         h('ol', { class: 'steps' }, plan.map((s) => {
           const [text, rest] = stepParts(s);
           return h('li', null, h('b', { text }), h('span', { class: 'cost', text: rest }));
@@ -278,10 +311,25 @@
     );
     select.addEventListener('change', () => { view.category = select.value; toHash(); draw(); });
     const tab = (label, value) => h('button', { type: 'button', 'aria-pressed': String(filter.panel === value), text: label, onclick: () => { view.panel = value; draw(); } });
+    // The farm control: one farm's points have no price in the snapshot, so the reader sets one and
+    // every row's net an hour follows. At $0 the line is the cost floor, which is a fact.
+    const points = h('input', { type: 'range', id: 'points', min: '0', max: '500', step: '10', value: String(view.points), 'aria-label': 'Assumed value of one farm points, in dollars' });
+    const pointsOut = h('output', { class: 'sub', for: 'points', text: short(view.points) });
+    points.addEventListener('input', () => {
+      view.points = Number(points.value);
+      pointsOut.textContent = short(view.points);
+      for (const el of document.querySelectorAll('[data-farm]')) {
+        const slug = el.getAttribute('data-farm');
+        const p = DATA.rows.find((r) => r.slug === slug) || DATA.live.find((r) => r.slug === slug);
+        if (p) el.textContent = farmText(p);
+      }
+    });
     return h('div', { class: 'controls' },
       h('div', { class: 'field' }, h('label', { for: 'q', text: 'Search' }), search),
       h('div', { class: 'field' }, h('label', { for: 'category', text: 'Category' }), select),
       h('div', { class: 'field' }, h('span', { class: 'sub', text: 'Rows' }), h('div', { class: 'tabs' }, tab('Pre-token', 'board'), tab('Token recorded', 'live'), tab(`Ledger ${DATA.ledger.length}`, 'ledger'), h('button', { type: 'button', 'aria-pressed': String(view.watchOnly), text: 'Watchlist only', onclick: () => { view.watchOnly = !view.watchOnly; draw(); } }))),
+      h('div', { class: 'field' }, h('label', { for: 'points', text: 'Points value, one farm' }), h('div', { class: 'inline' }, points, pointsOut)),
+      h('span', { class: 'keys sub', text: '/ search, j k moves, Enter opens, Esc closes' }),
       h('span', { class: 'count', text: view.panel === 'board' ? `${visible().length} rows shown` : view.panel === 'live' ? `${DATA.live.length} token-recorded protocols` : `${DATA.ledger.length} protocols in the ledger` })
     );
   }
@@ -321,17 +369,18 @@
           h('div', { class: 'bar', 'aria-hidden': 'true' }, h('i', { style: `width:${Math.max(3, Math.round((r.implied_value_usd / top) * 100))}%` })),
           h('span', { class: 'num', text: short(r.implied_value_usd) })
         )),
-        h('td', null, h('span', { class: 'status' + (WATCH.has(r.slug) ? ' watch' : ''), text: WATCH.has(r.slug) ? 'watchlist' : 'no token' }))
+        h('td', null, h('span', { class: 'status' + (WATCH.has(r.slug) ? ' watch' : ''), text: WATCH.has(r.slug) ? 'watchlist' : 'no token' })),
+        h('td', null, h('span', { class: 'farm-line', 'data-farm': r.slug, text: farmText(r) }))
       )
     );
     return h('div', { class: 'panel' },
       h('div', { class: 'table-wrap' },
         h('table', null,
-          h('caption', { class: 'sub', text: 'Pre-token protocols, strongest implied value first. Select a row for its brackets and farm plan.' }),
+          h('caption', { class: 'sub', text: 'Pre-token protocols, strongest implied value first. Select a row for its brackets and farm plan. The farm line is the verdict, then the net an hour at the points value above: at $0 it is the cost floor.' }),
           h('thead', null, h('tr', null,
             sortHead('value', 'Rank'), sortHead('name', 'Protocol'), sortHead('tvl', 'TVL'),
             sortHead('growth', '7d'), sortHead('age', 'Age'), sortHead('value', 'Implied value'),
-            h('th', { scope: 'col', text: 'Status' })
+            h('th', { scope: 'col', text: 'Status' }), h('th', { scope: 'col', text: 'Farm' })
           )),
           h('tbody', null, rows)
         )
@@ -350,7 +399,7 @@
           h('thead', null, h('tr', null,
             h('th', { scope: 'col', text: 'Status' }), h('th', { scope: 'col', text: 'Protocol' }),
             h('th', { scope: 'col', text: 'TVL' }), h('th', { scope: 'col', text: '7d' }),
-            h('th', { scope: 'col', text: 'Market cap' }), h('th', { scope: 'col', text: 'Token' })
+            h('th', { scope: 'col', text: 'Market cap' }), h('th', { scope: 'col', text: 'Token' }), h('th', { scope: 'col', text: 'Farm' })
           )),
           h('tbody', null, DATA.live.map((r) =>
             h('tr', null,
@@ -359,7 +408,8 @@
               h('td', { class: 'num', text: short(r.tvl_usd) }),
               h('td', { class: 'num ' + (r.change_7d !== null && r.change_7d >= 0 ? 'pos' : 'neg'), text: pct(r.change_7d) }),
               h('td', { class: 'num', text: short(r.mcap_usd) }),
-              h('td', null, h('span', { class: 'status', text: r.status === 'trades' ? 'already trades' : 'token recorded' }))
+              h('td', null, h('span', { class: 'status', text: r.status === 'trades' ? 'already trades' : 'token recorded' })),
+              h('td', null, h('span', { class: 'farm-line', 'data-farm': r.slug, text: farmText(r) }))
             )
           ))
         )
@@ -543,6 +593,14 @@
     render();
   }
 
+  // The drawer's controls: move through the rows on screen without closing it.
+  function step(dir) {
+    const list = view.panel === 'board' ? visible() : DATA.live;
+    const i = list.findIndex((r) => r.slug === view.open);
+    if (i < 0 || list.length === 0) return;
+    open(list[(i + dir + list.length) % list.length].slug);
+  }
+
   const drawer = h('dialog', { class: 'detail', id: 'detail', 'aria-labelledby': 'detail-title' });
   drawer.addEventListener('close', () => { view.open = null; toHash(); });
 
@@ -561,7 +619,11 @@
           h('h2', { id: 'detail-title', text: row.name }),
           h('p', { class: 'sub', text: `${row.category || 'Other'} on ${row.chains && row.chains.length ? row.chains.join(', ') : 'an unnamed chain'}` })
         ),
-        h('button', { class: 'close', type: 'button', 'aria-label': 'Close details', text: 'Close', onclick: () => drawer.close() })
+        h('div', { class: 'detail-nav' },
+          h('button', { class: 'button', type: 'button', text: 'Previous', onclick: () => step(-1) }),
+          h('button', { class: 'button', type: 'button', text: 'Next', onclick: () => step(1) }),
+          h('button', { class: 'close', type: 'button', 'aria-label': 'Close details', text: 'Close', onclick: () => drawer.close() })
+        )
       ),
       h('section', { class: 'detail-section' },
         h('h3', { text: 'Implied value' }),
@@ -576,6 +638,18 @@
           h('div', null, h('span', { text: 'Implied value' }), h('b', { class: 'num', text: short(row.implied_value_usd) }))
         ),
         h('p', { class: 'sub', text: `${DATA.model_version}: the same function scores every protocol. The page recomputes this row as ${short(again)}${again === row.implied_value_usd ? ', the same number board.json carries.' : ', which differs from the board: the data would be stale.'} This is an estimate, not a price.` })
+      ),
+      h('section', { class: 'detail-section' },
+        h('h3', { text: 'Farm verdict, per row' }),
+        h('div', { class: 'equation' },
+          h('div', null, h('span', { text: 'Verdict' }), h('b', { text: (VERDICT.get(row.slug) || {}).verdict || 'unpriced' })),
+          h('div', null, h('span', { text: 'Hands-on work' }), h('b', { class: 'num', text: economicsOf(row).hours.toFixed(2) + ' hours' })),
+          h('div', null, h('span', { text: 'Cost floor' }), h('b', { class: 'num', text: signed(economicsOf(row).floor) + '/hour' })),
+          h('div', null, h('span', { text: 'Net an hour, at ' + short(view.points) + ' of points' }), h('b', { class: 'num', text: signed(economicsOf(row).perHour) + '/hour' })),
+          h('div', null, h('span', { text: 'Break-even points' }), h('b', { class: 'num', text: '$' + economicsOf(row).cost })),
+          h('div', null, h('span', { text: 'Hours held' }), h('b', { class: 'num', text: String(economicsOf(row).hoursHeld) }))
+        ),
+        h('p', { class: 'sub', text: 'The capital, the gas and the hold are the plan\'s own figures, so the floor is arithmetic. The points have no price in the snapshot: the net an hour is the floor plus whatever you set above, and nothing here claims a points value.' })
       ),
       h('section', { class: 'detail-section' },
         h('h3', { text: 'Farm plan' }),
@@ -621,5 +695,18 @@
 
   fromHash();
   draw();
-  window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && drawer.open) drawer.close(); });
+  // Keys: / focuses the search, j and k move, Enter steps, Esc closes. A field keeps its own keys.
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && drawer.open) { drawer.close(); return; }
+    const t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA')) return;
+    if (e.key === '/') { e.preventDefault(); const q = document.getElementById('q'); if (q) q.focus(); return; }
+    if (e.key === 'j' || e.key === 'k') {
+      e.preventDefault();
+      if (drawer.open) step(e.key === 'j' ? 1 : -1);
+      else { const first = (view.panel === 'board' ? visible() : DATA.live)[0]; if (first) open(first.slug); }
+      return;
+    }
+    if (e.key === 'Enter' && drawer.open) { e.preventDefault(); step(1); }
+  });
 })();

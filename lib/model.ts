@@ -64,7 +64,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The label the dashboard and the rules quote. */
-export const MODEL_VERSION = 'radar-5-ledger';
+export const MODEL_VERSION = 'radar-6-verdict';
 
 /**
  * One row's ceiling on implied value. The gate bounds implied_value_usd at 1e17; this stays a decade
@@ -182,6 +182,37 @@ export interface FarmEconomics {
   cost_total_usd: number;
   expected_points_usd: number | null;
   ratio: number | null;
+  hands_on_hours: number;
+  hours_held: number;
+  floor_per_hour_usd: number;
+  cost_per_hour_held_usd: number;
+  breakeven_points_usd: number;
+  verdict: string;
+}
+
+/** One protocol's farm verdict, as the page lists it: the cost floor is a fact, the net is not. */
+export interface FarmVerdict {
+  slug: string;
+  name: string;
+  stake_usd: number | null;
+  capital_usd: number;
+  cost_usd: number;
+  weeks: number;
+  hands_on_hours: number;
+  hours_held: number;
+  floor_per_hour_usd: number;
+  cost_per_hour_held_usd: number;
+  breakeven_points_usd: number;
+  verdict: 'priced' | 'unpriced';
+}
+
+/** What the protocols that already trade are worth: the live stakes the cover quotes. */
+export interface LiveStakes {
+  protocols: number;
+  priced: number;
+  mcap_usd: number;
+  largest_name: string | null;
+  largest_mcap_usd: number | null;
 }
 
 /** The accounting of the snapshot: every protocol is one of these, and they sum to the total. */
@@ -264,6 +295,8 @@ export interface RadarData {
   ghost_count: number;
   ledger: LedgerRow[];
   farm_economics: FarmEconomics;
+  farm_verdicts: FarmVerdict[];
+  live_stakes: LiveStakes;
 }
 
 /** The snapshot is not one this model can score. */
@@ -484,6 +517,8 @@ export function farmEconomics(p: SnapshotProtocol, age: number | null): FarmEcon
   const gasTotal = gasSetup + gasExit + weeks * gasWeekly;
   const expected = p.mcap_usd !== null && p.mcap_usd > 0 ? p.mcap_usd : null;
   const cost = capital + gasTotal;
+  // Hands-on work is the steps' own minutes: 5 + 20 + 15 + 10 a week + 10 + 5 + 15. Holding is separate.
+  const handsOn = (70 + 10 * weeks) / 60;
   return {
     slug: p.slug,
     name: p.name,
@@ -497,6 +532,52 @@ export function farmEconomics(p: SnapshotProtocol, age: number | null): FarmEcon
     cost_total_usd: cost,
     expected_points_usd: expected,
     ratio: expected === null ? null : Math.round((expected / cost) * 100) / 100,
+    hands_on_hours: Math.round(handsOn * 100) / 100,
+    hours_held: Math.round(hold * 24),
+    floor_per_hour_usd: Math.round(-cost / handsOn),
+    cost_per_hour_held_usd: Math.round((-cost / (hold * 24)) * 100) / 100,
+    breakeven_points_usd: cost,
+    verdict: expected === null
+      ? `unpriced: the points decide, and $${cost} is the floor`
+      : `priced: the token trades, and $${cost} is the floor`,
+  };
+}
+
+/**
+ * A farm verdict for every protocol: the stake is its market cap when that is a fact, so the net and
+ * the net an hour are arithmetic, never a guess. Without a stake the net is null and only the cost
+ * floor and the break-even are stated.
+ */
+export function farmVerdict(p: SnapshotProtocol, age: number | null): FarmVerdict {
+  const e = farmEconomics(p, age);
+  const stake = e.expected_points_usd;
+  return {
+    slug: e.slug,
+    name: e.name,
+    stake_usd: stake,
+    capital_usd: e.capital_usd,
+    cost_usd: e.cost_total_usd,
+    weeks: e.weeks,
+    hands_on_hours: e.hands_on_hours,
+    hours_held: e.hours_held,
+    floor_per_hour_usd: e.floor_per_hour_usd,
+    cost_per_hour_held_usd: e.cost_per_hour_held_usd,
+    breakeven_points_usd: e.breakeven_points_usd,
+    verdict: stake === null ? 'unpriced' : 'priced',
+  };
+}
+
+/** The live stakes: what the protocols that already carry a token are worth, from the market caps on record. */
+export function liveStakes(live: LiveRow[]): LiveStakes {
+  const priced = live.filter((r) => r.mcap_usd !== null && r.mcap_usd > 0);
+  let largest: LiveRow | null = null;
+  for (const r of priced) if (largest === null || r.mcap_usd! > largest.mcap_usd!) largest = r;
+  return {
+    protocols: live.length,
+    priced: priced.length,
+    mcap_usd: priced.reduce((sum, r) => sum + r.mcap_usd!, 0),
+    largest_name: largest ? largest.name : null,
+    largest_mcap_usd: largest ? largest.mcap_usd : null,
   };
 }
 
@@ -595,6 +676,8 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     farm_economics: lead
       ? farmEconomics(snapshot.protocols.find((p) => p.slug === lead.slug)!, lead.age_days)
       : farmEconomics(snapshot.protocols[0]!, null),
+    farm_verdicts: snapshot.protocols.map((p) => farmVerdict(p, ageDays(snapshot.as_of, p.listed_at))),
+    live_stakes: liveStakes(live),
   };
   return { board, radar };
 }

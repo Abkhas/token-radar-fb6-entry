@@ -96,6 +96,7 @@ process.stdout.write(
   `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.live_size} live set aside)\n` +
   `token radar: reconciled ${rec.reconciled ? 'yes' : 'NO'}: ${rec.ranked} ranked + ${rec.token_recorded} token recorded + ${rec.exchange} exchange + ${rec.product} product + ${rec.below_cap} below the cap = ${rec.ranked + rec.token_recorded + rec.exchange + rec.product + rec.below_cap} of ${rec.protocols}\n` +
   `token radar: ${radar.ghost_count} ghost tokens (a symbol with no CoinGecko id), ${radar.calibration.loo.folds} LOO folds and ${radar.calibration.walk.folds} walk-forward folds over ${radar.calibration.set_size} token-recorded protocols\n` +
-  `token radar: rank 1 is ${lead.name} at $${lead.implied_value_usd}\n` +
+  `token radar: rank 1 is ${lead.name} at $${lead.implied_value_usd}, farm cost $${radar.farm_economics.cost_total_usd} over ${radar.farm_economics.hands_on_hours} hands-on hours (floor $${radar.farm_economics.floor_per_hour_usd}/hour)\n` +
+  `token radar: live stakes ${radar.live_stakes.protocols} token-recorded (${radar.live_stakes.priced} priced), $${radar.live_stakes.mcap_usd} of market cap on record\n` +
   `token radar: wrote board.json, data.js, dashboard/ (3 files), screenshots/ (${shots.length} images) and dossier.json in ${outputDir}\n`,
 );
