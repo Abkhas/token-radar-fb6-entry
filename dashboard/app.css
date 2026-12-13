@@ -1,5 +1,3 @@
-/* Token Radar's theme: a dark instrument panel with one accent, one warning colour and a hairline grid.
-   The tokens below are the whole style: a colour, two radii, two families and a spacing scale. */
 :root {
   --canvas: #0b1210;
   --surface: #111b18;
@@ -48,7 +46,6 @@ a { color: var(--accent); }
 }
 .skip:focus { left: var(--space-4); top: var(--space-4); }
 
-/* Layout */
 .shell { max-width: 1320px; margin: 0 auto; padding: var(--space-5) var(--space-6) var(--space-7); }
 .top {
   display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-5);
@@ -65,7 +62,6 @@ a { color: var(--accent); }
 .top-meta span { white-space: nowrap; }
 .top-meta .filtered { padding: 0 var(--space-2); border: 1px solid var(--accent); border-radius: 999px; color: var(--accent); }
 
-/* The cover: the claim, the method, the numbers */
 .lede { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(280px, 0.65fr); gap: var(--space-6); padding: var(--space-6) 0 var(--space-5); }
 .lede p { max-width: 62ch; margin-top: var(--space-2); color: var(--muted); }
 .facts { display: grid; gap: var(--space-2); align-content: start; padding-left: var(--space-5); border-left: 1px solid var(--border); }
@@ -73,7 +69,6 @@ a { color: var(--accent); }
 .fact b { font-family: var(--font-num); font-size: 15px; font-weight: 500; }
 .fact span { font-size: 13px; color: var(--muted); }
 
-/* The cover carries the model, the top of the board and one farm plan, all in view */
 .cover { display: grid; gap: var(--space-4); padding: var(--space-2) 0 var(--space-2); }
 .cover-model { margin-top: 0; padding: var(--space-4); }
 .cover-model h2 { font-size: 15px; }
@@ -103,7 +98,6 @@ a { color: var(--accent); }
 .ghosts { display: flex; flex-wrap: wrap; gap: var(--space-2); padding: 0 var(--space-5); }
 .proof .panel.model > .ghosts { padding-bottom: var(--space-5); }
 
-/* Filters */
 .controls { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-3); padding: var(--space-4) 0; border-top: 1px solid var(--border); }
 .field { display: grid; gap: var(--space-1); }
 .field label { font-size: 12px; color: var(--muted); }
@@ -117,7 +111,6 @@ a { color: var(--accent); }
 .tabs button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
 .count { align-self: center; margin-left: auto; font-size: 13px; color: var(--muted); }
 
-/* Panels and the board */
 .panel { overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-panel); background: var(--surface); }
 .table-wrap { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
@@ -143,16 +136,28 @@ tbody tr:last-child td { border-bottom: 0; }
 .status.watch { color: var(--accent); }
 .status.watch::before { background: var(--accent); box-shadow: 0 0 8px rgba(61, 220, 151, 0.6); }
 
-/* The farm line: the verdict, then the net an hour at the points value the reader set */
 .farm-line { font-family: var(--font-num); font-size: 11px; color: var(--muted); white-space: nowrap; }
 .verdict-line { padding-left: var(--space-3); border-left: 2px solid var(--accent); }
 .inline { display: flex; align-items: center; gap: var(--space-2); }
 .inline input[type="range"] { width: 120px; accent-color: var(--accent); }
 .inline output { font-family: var(--font-num); min-width: 48px; }
 .keys { align-self: center; }
+.desk-controls { display: grid; grid-template-columns: 1.4fr 1fr 1fr 1fr; gap: var(--space-4); align-items: end; }
+.desk-controls .inline input[type="range"] { width: 100%; }
+.desk-controls select { width: 100%; }
+.desk-controls output { white-space: nowrap; }
+.desk { min-width: 0; }
+.desk-body { display: grid; gap: var(--space-3); min-width: 0; }
+.desk .facts { grid-template-columns: repeat(3, minmax(0, 1fr)); padding-left: 0; border-left: 0; border-top: 0; }
+.desk .fact { flex-direction: column; align-items: flex-start; gap: 2px; }
+.desk th, .desk td { padding: var(--space-2); }
+.desk .table-wrap { min-width: 0; }
+.desk td:nth-child(4) { min-width: 280px; max-width: 480px; }
+.export-row { display: flex; flex-direction: column; gap: var(--space-2); }
+.export-text { width: 100%; resize: vertical; padding: var(--space-2); background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); border-radius: var(--radius-control); font: 12px/1.4 var(--font-num); }
+tr.quiet td { opacity: 0.55; }
 .detail-nav { display: flex; gap: var(--space-2); align-items: center; }
 
-/* The model panel and the proof panels */
 .model { display: grid; gap: var(--space-3); margin-top: var(--space-4); padding: var(--space-5); }
 .proof { display: grid; gap: var(--space-4); margin-top: var(--space-4); }
 .proof .model { margin-top: 0; padding: 0; border: 0; background: none; }
@@ -161,13 +166,11 @@ tbody tr:last-child td { border-bottom: 0; }
 .proof .panel.model > p:last-child { padding-bottom: var(--space-5); }
 .formula { overflow-wrap: anywhere; font-family: var(--font-num); font-size: 13px; line-height: 1.7; color: var(--muted); }
 
-/* Small states */
 .empty { display: grid; justify-items: center; gap: var(--space-3); padding: var(--space-7) var(--space-5); text-align: center; }
 .empty p { color: var(--muted); }
 .button { min-height: 36px; padding: 0 var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface); }
 .button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
 
-/* The detail drawer */
 .detail {
   position: fixed; inset: 0 0 0 auto; z-index: 10;
   width: min(560px, 94vw); max-height: 100%; margin: 0;
@@ -193,7 +196,6 @@ tbody tr:last-child td { border-bottom: 0; }
 .steps b { display: block; font-weight: 500; }
 .cost { font-family: var(--font-num); font-size: 12px; color: var(--muted); }
 
-/* Narrow windows and quiet motion */
 @media (max-width: 900px) {
   .shell { padding: var(--space-4); }
   .lede { grid-template-columns: 1fr; gap: var(--space-4); }

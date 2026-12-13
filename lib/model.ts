@@ -64,7 +64,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The label the dashboard and the rules quote. */
-export const MODEL_VERSION = 'radar-6-verdict';
+export const MODEL_VERSION = 'radar-7-desk';
 
 /**
  * One row's ceiling on implied value. The gate bounds implied_value_usd at 1e17; this stays a decade
@@ -206,6 +206,44 @@ export interface FarmVerdict {
   verdict: 'priced' | 'unpriced';
 }
 
+/** The reader's settings on the farm desk: how long to hold, what a farm's points are worth, actions a week. */
+export interface DeskSettings {
+  hold_days: number;
+  points_usd: number;
+  actions_per_week: number;
+}
+
+/** One day of a farm, dated from the snapshot: what happens, what it costs and where the position stands. */
+export interface FarmDay {
+  day: number;
+  date: string;
+  phase: 'setup' | 'hold' | 'qualify' | 'claim' | 'exit';
+  action: string;
+  gas_usd: number;
+  cost_cum_usd: number;
+  points_cum_usd: number;
+  net_usd: number;
+  evidence: string;
+}
+
+/** A farm's day-by-day schedule at one setting: the plan's own steps on a day grid, nothing invented. */
+export interface FarmSchedule {
+  slug: string;
+  name: string;
+  settings: DeskSettings;
+  weeks: number;
+  actions: number;
+  capital_usd: number;
+  gas_total_usd: number;
+  cost_total_usd: number;
+  hands_on_hours: number;
+  points_total_usd: number;
+  net_usd: number;
+  breakeven_points_usd: number;
+  net_per_hour_usd: number;
+  days: FarmDay[];
+}
+
 /** What the protocols that already trade are worth: the live stakes the cover quotes. */
 export interface LiveStakes {
   protocols: number;
@@ -296,6 +334,7 @@ export interface RadarData {
   ledger: LedgerRow[];
   farm_economics: FarmEconomics;
   farm_verdicts: FarmVerdict[];
+  farm_desk: FarmSchedule;
   live_stakes: LiveStakes;
 }
 
@@ -567,6 +606,88 @@ export function farmVerdict(p: SnapshotProtocol, age: number | null): FarmVerdic
   };
 }
 
+/** The desk's starting point: the plan's own hold, one qualifying action a week, points at $0. */
+export function deskDefaults(p: SnapshotProtocol, age: number | null): DeskSettings {
+  return { hold_days: holdDaysFor(age), points_usd: 0, actions_per_week: 1 };
+}
+
+/**
+ * A farm's days from the plan's own steps: the setup and capital on day 0, one qualifying action a
+ * week on $2 of gas, the claim at the hold, the exit a week later. The points value is the reader's,
+ * never the model's: each action earns an equal share of it, so a day's net is an assumption on top
+ * of a cost that is arithmetic. The capital is counted as at risk for the whole hold, the reading
+ * the cost floor already takes.
+ */
+export function farmSchedule(p: SnapshotProtocol, age: number | null, asOf: string, settings: DeskSettings): FarmSchedule {
+  const capital = capitalFor(p);
+  const hold = Math.max(7, Math.round(settings.hold_days));
+  const perWeek = Math.max(0, Math.round(settings.actions_per_week));
+  const weeks = Math.max(1, Math.ceil(hold / 7));
+  const actions = weeks * perWeek;
+  const gasSetup = capital >= 150 ? 8 : 4;
+  const gasTotal = gasSetup * 2 + weeks * 2 * perWeek;
+  const cost = capital + gasTotal;
+  const handsOn = (70 + 10 * actions) / 60;
+  const earn = actions > 0 ? settings.points_usd / actions : 0;
+  const actionDays = new Set<number>();
+  for (let i = 1; i <= weeks; i++) actionDays.add(Math.min(7 * i, hold));
+  const days: FarmDay[] = [];
+  let spent = 0;
+  let got = 0;
+  for (let day = 0; day <= hold + 7; day++) {
+    const acts = day > 0 && actionDays.has(day) ? perWeek : 0;
+    const setup = day === 0;
+    const claim = day === hold;
+    const exit = day === hold + 7;
+    const gas = (setup ? gasSetup : 0) + acts * 2 + (exit ? gasSetup : 0);
+    spent += gas + (setup ? capital : 0);
+    got += acts * earn;
+    days.push({
+      day,
+      date: dayOf(asOf, day).replace(/ \(day \d+\)$/, ''),
+      phase: setup ? 'setup' : exit ? 'exit' : claim ? 'claim' : acts > 0 ? 'qualify' : 'hold',
+      action: setup
+        ? `Fresh wallet and a docs check, then ${actionFor(p, capital, chainOf(p))}`
+        : claim
+          ? `Claim on ${p.name}'s own points page, and write the log`
+          : exit
+            ? 'Withdraw in full, move the funds to the wallet you started from'
+            : acts > 0
+              ? `${acts} qualifying action${acts === 1 ? '' : 's'} on ${p.name}`
+              : 'Hold the position',
+      gas_usd: gas,
+      cost_cum_usd: spent,
+      points_cum_usd: Math.round(got * 100) / 100,
+      net_usd: Math.round((got - spent) * 100) / 100,
+      evidence: setup
+        ? `steps 1 to 3: $${capital} of capital, $${gasSetup} of gas`
+        : exit
+          ? `step 8: about $${gasSetup} of gas for the exit`
+          : claim
+            ? 'steps 6 and 7: no fee to claim, the log is the record'
+            : acts > 0
+              ? 'step 4: one qualifying action a week, about $2 of gas'
+              : `step 5: hold ${hold} days, the $${capital} stays in the position`,
+    });
+  }
+  return {
+    slug: p.slug,
+    name: p.name,
+    settings: { hold_days: hold, points_usd: settings.points_usd, actions_per_week: perWeek },
+    weeks,
+    actions,
+    capital_usd: capital,
+    gas_total_usd: gasTotal,
+    cost_total_usd: cost,
+    hands_on_hours: Math.round(handsOn * 100) / 100,
+    points_total_usd: settings.points_usd,
+    net_usd: Math.round((settings.points_usd - cost) * 100) / 100,
+    breakeven_points_usd: cost,
+    net_per_hour_usd: Math.round((settings.points_usd - cost) / handsOn),
+    days,
+  };
+}
+
 /** The live stakes: what the protocols that already carry a token are worth, from the market caps on record. */
 export function liveStakes(live: LiveRow[]): LiveStakes {
   const priced = live.filter((r) => r.mcap_usd !== null && r.mcap_usd > 0);
@@ -655,6 +776,8 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
   const watch = new Set(snapshot.watchlist);
   const ghosts = ghostRows(snapshot);
   const lead = board[0];
+  const leadP = lead ? snapshot.protocols.find((p) => p.slug === lead.slug) : null;
+  const leadAge = lead ? lead.age_days : null;
   const radar: RadarData = {
     as_of: snapshot.as_of,
     source: snapshot.source,
@@ -673,10 +796,11 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     ghosts,
     ghost_count: ghosts.length,
     ledger: ledgerRows(snapshot, board),
-    farm_economics: lead
-      ? farmEconomics(snapshot.protocols.find((p) => p.slug === lead.slug)!, lead.age_days)
-      : farmEconomics(snapshot.protocols[0]!, null),
+    farm_economics: leadP ? farmEconomics(leadP, leadAge) : farmEconomics(snapshot.protocols[0]!, null),
     farm_verdicts: snapshot.protocols.map((p) => farmVerdict(p, ageDays(snapshot.as_of, p.listed_at))),
+    farm_desk: leadP
+      ? farmSchedule(leadP, leadAge, snapshot.as_of, deskDefaults(leadP, leadAge))
+      : farmSchedule(snapshot.protocols[0]!, null, snapshot.as_of, deskDefaults(snapshot.protocols[0]!, null)),
     live_stakes: liveStakes(live),
   };
   return { board, radar };

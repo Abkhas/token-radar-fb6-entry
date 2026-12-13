@@ -1,5 +1,3 @@
-// The page's script: it reads window.RADAR (data.js, written by main.ts) and draws the board, the
-// token-recorded view, a detail drawer per protocol, and the model panel. No fetch, no network.
 'use strict';
 (function main() {
   const DATA = window.RADAR;
@@ -8,13 +6,10 @@
 
   const MODEL = DATA.model;
   const WATCH = new Set(DATA.watchlist || []);
-  // Every protocol's farm verdict, by slug: the cost floor is a fact, the net is not.
   const VERDICT = new Map((DATA.farm_verdicts || []).map((v) => [v.slug, v]));
   const STAKES = DATA.live_stakes || { protocols: 0, priced: 0, mcap_usd: 0, largest_name: null, largest_mcap_usd: null };
-  // The handles whose make.fun entries this round was built to leap: public names only, no links.
   const BRACKET = ['gentle-badger-68', 'quick-lark-12', 'europa-nova', 'kiencx', 'irvan-motion', 'plntky', 'el-net', 'icantcodefyi', 'niskalaxyz', 'fable-5-5', 'tarekujjaman', 'lufiaq', 'wingody'];
-  // points is the reader's assumption for one farm's points, in dollars; $0 shows the cost floor.
-  const view = { query: '', category: 'all', panel: 'board', order: 'value', desc: true, open: null, watchOnly: false, limit: 200, ledgerLimit: 200, bucket: 'all', points: 0 };
+  const view = { query: '', category: 'all', panel: 'board', order: 'value', desc: true, open: null, watchOnly: false, limit: 200, ledgerLimit: 200, bucket: 'all', points: 0, desk: null, hold: null, actions: 1 };
   const PAGE = 200;
   const COVER_ROWS = 12;
 
@@ -30,8 +25,6 @@
   const pct = (n) => (n === null || n === undefined || !Number.isFinite(n) ? 'n/a' : (n > 0 ? '+' : '') + n.toFixed(2) + '%');
   const age = (d) => (d === null || d === undefined ? 'unknown' : d >= 365 ? (d / 365).toFixed(1) + 'y' : Math.max(0, Math.round(d)) + 'd');
 
-  // The same arithmetic as lib/model.ts, so the page can show a row's number recomputed from the
-  // snapshot figures beside the number board.json carries.
   function halfEven(x) {
     const whole = Math.floor(x);
     const rest = x - whole;
@@ -50,7 +43,6 @@
     return Math.max(1, halfEven(row.tvl_usd * MODEL.base_multiple * growthB * maturityB * reachB));
   }
 
-  // DOM helper: attrs with class/text/on* shortcuts, then children.
   function h(tag, attrs, ...kids) {
     const node = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs || {})) {
@@ -67,7 +59,6 @@
     return node;
   }
 
-  // The farm plan, derived from the record exactly as main.ts derives it: category, chains, TVL, age.
   const firstChain = (p) => (p.chains && p.chains.length > 0 ? p.chains[0] : 'its main chain');
   const capitalOf = (p) => (p.tvl_usd >= 5e9 ? 250 : p.tvl_usd >= 1e9 ? 150 : p.tvl_usd >= 1e8 ? 100 : 50);
   const holdOf = (d) => (d === null || d === undefined ? 30 : d < 180 ? 60 : d < 365 ? 45 : 30);
@@ -89,7 +80,6 @@
     if (c.includes('privacy')) return `Deposit $${capital} through ${n} on ${chain} and keep the shielded position.`;
     return `Deposit $${capital} of USDC into ${n} on ${chain} and keep the position open.`;
   }
-  // The row's plan, dated from the snapshot exactly as main.ts dates it: day 0 is the snapshot day.
   function dayOf(offset) {
     const base = Date.parse(DATA.as_of + 'T00:00:00Z');
     if (!Number.isFinite(base)) return 'day ' + offset;
@@ -118,14 +108,11 @@
     });
   }
 
-  // One step split for the page: the action, then the dated cost line.
   function stepParts(s) {
     const at = s.indexOf(' When: ');
     return at >= 0 ? [s.slice(0, at), s.slice(at + 1)] : [s, ''];
   }
 
-  // The economics of a row's plan, the same arithmetic as lib/model.ts: hands-on work is the steps'
-  // own minutes (5 + 20 + 15 + 10 a week + 10 + 5 + 15), and the hold is counted apart from it.
   function economicsOf(p) {
     const capital = capitalOf(p);
     const hold = holdOf(p.age_days);
@@ -138,7 +125,6 @@
     return { capital, hold, weeks, gas, cost, hours, floor, perHour, hoursHeld: hold * 24 };
   }
   const signed = (n) => (n > 0 ? '+' : n < 0 ? '-' : '') + '$' + Math.abs(n);
-  // One row's farm line: the verdict the model gives it, then the net an hour at the assumed points.
   function farmText(p) {
     const v = VERDICT.get(p.slug);
     const e = economicsOf(p);
@@ -146,7 +132,60 @@
     return `${verdict} · ${signed(e.perHour)}/h`;
   }
 
-  // The view's state lives in the URL hash, so a screenshot can deep-link a filter or a protocol.
+  function deskRow() {
+    return DATA.rows.find((r) => r.slug === view.desk) || DATA.rows[0];
+  }
+  const csvCell = (v) => (/[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v));
+  function scheduleOf(p) {
+    const capital = capitalOf(p);
+    const hold = Math.max(7, Math.round(view.hold === null ? holdOf(p.age_days) : view.hold));
+    const perWeek = Math.max(0, Math.round(view.actions));
+    const weeks = Math.max(1, Math.ceil(hold / 7));
+    const actions = weeks * perWeek;
+    const gasSetup = capital >= 150 ? 8 : 4;
+    const gas = gasSetup * 2 + weeks * 2 * perWeek;
+    const cost = capital + gas;
+    const hands = (70 + 10 * actions) / 60;
+    const earn = actions > 0 ? view.points / actions : 0;
+    const actionDays = new Set();
+    for (let i = 1; i <= weeks; i++) actionDays.add(Math.min(7 * i, hold));
+    const days = [];
+    let spent = 0;
+    let got = 0;
+    for (let d = 0; d <= hold + 7; d++) {
+      const acts = d > 0 && actionDays.has(d) ? perWeek : 0;
+      const setup = d === 0;
+      const claim = d === hold;
+      const exit = d === hold + 7;
+      const rowGas = (setup ? gasSetup : 0) + acts * 2 + (exit ? gasSetup : 0);
+      spent += rowGas + (setup ? capital : 0);
+      got += acts * earn;
+      days.push({
+        day: d, date: dayOf(d).replace(/ \(day \d+\)$/, ''), phase: setup ? 'setup' : exit ? 'exit' : claim ? 'claim' : acts ? 'qualify' : 'hold',
+        action: setup ? `Fresh wallet and a docs check, then ${actionOf(p, capital, firstChain(p))}` : claim ? `Claim on ${p.name}'s own points page, and write the log` : exit ? 'Withdraw in full, move the funds to the wallet you started from' : acts ? `${acts} qualifying action${acts === 1 ? '' : 's'} on ${p.name}` : 'Hold the position',
+        gas_usd: rowGas, cost_cum_usd: spent, points_cum_usd: Math.round(got * 100) / 100, net_usd: Math.round((got - spent) * 100) / 100,
+        evidence: setup ? `steps 1 to 3: $${capital} of capital, $${gasSetup} of gas` : acts ? 'step 4: one qualifying action a week, about $2 of gas' : claim ? 'steps 6 and 7: no fee to claim, the log is the record' : exit ? `step 8: about $${gasSetup} of gas for the exit` : `step 5: hold ${hold} days, the $${capital} stays in the position`
+      });
+    }
+    return { p, hold, perWeek, weeks, actions, capital, gas, cost, hands, days, net: view.points - cost, perHour: Math.round((view.points - cost) / hands) };
+  }
+  function deskExport(s) {
+    return { slug: s.p.slug, name: s.p.name, as_of: DATA.as_of, settings: { hold_days: s.hold, points_usd: view.points, actions_per_week: s.perWeek }, capital_usd: s.capital, gas_total_usd: s.gas, cost_total_usd: s.cost, hands_on_hours: Math.round(s.hands * 100) / 100, points_total_usd: view.points, net_usd: Math.round(s.net * 100) / 100, breakeven_points_usd: s.cost, net_per_hour_usd: s.perHour, days: s.days };
+  }
+  const csvOf = (s) => ['day,date,phase,action,gas_usd,cost_cum_usd,points_cum_usd,net_usd,evidence', ...s.days.map((d) => [d.day, d.date, d.phase, d.action, d.gas_usd, d.cost_cum_usd, d.points_cum_usd, d.net_usd, d.evidence].map(csvCell).join(','))].join('\n') + '\n';
+
+  function setPoints(v) {
+    view.points = v;
+    for (const id of ['points', 'desk-points']) { const el = document.getElementById(id); if (el) el.value = String(v); }
+    for (const id of ['points-out', 'desk-points-out']) { const el = document.getElementById(id); if (el) el.textContent = short(v); }
+    for (const el of document.querySelectorAll('[data-farm]')) {
+      const slug = el.getAttribute('data-farm');
+      const p = DATA.rows.find((r) => r.slug === slug) || DATA.live.find((r) => r.slug === slug);
+      if (p) el.textContent = farmText(p);
+    }
+    toHash();
+  }
+
   function fromHash() {
     const raw = window.location.hash.replace(/^#/, '');
     if (!raw) return;
@@ -155,15 +194,21 @@
     view.category = params.get('category') || 'all';
     view.open = params.get('p') || null;
     const panel = params.get('panel');
-    if (panel === 'live' || panel === 'ledger' || panel === 'board') view.panel = panel;
+    if (panel === 'live' || panel === 'ledger' || panel === 'board' || panel === 'desk') view.panel = panel;
     if (params.get('bucket')) view.bucket = params.get('bucket');
     if (params.get('points') !== null) view.points = Math.max(0, Number(params.get('points')) || 0);
+    view.desk = params.get('desk') || null;
+    if (params.get('hold') !== null) view.hold = Math.max(7, Number(params.get('hold')) || 0) || null;
+    if (params.get('actions') !== null) view.actions = Math.max(0, Math.min(7, Number(params.get('actions')) || 0));
   }
   function toHash() {
     const params = new URLSearchParams();
     if (view.query) params.set('q', view.query);
     if (view.category !== 'all') params.set('category', view.category);
     if (view.open) params.set('p', view.open);
+    if (view.desk) params.set('desk', view.desk);
+    if (view.hold !== null) params.set('hold', String(view.hold));
+    if (view.actions !== 1) params.set('actions', String(view.actions));
     const next = params.toString();
     window.history.replaceState(null, '', next ? '#' + next : window.location.pathname + window.location.search);
   }
@@ -202,8 +247,6 @@
       )
     );
 
-  // The cover carries the model itself, not a link to it: the formula, the weights, the top of the
-  // board and the first farm plan, all before a reader has to click anything.
   const cover = () => {
     const m = MODEL;
     const cal = DATA.calibration;
@@ -311,23 +354,14 @@
     );
     select.addEventListener('change', () => { view.category = select.value; toHash(); draw(); });
     const tab = (label, value) => h('button', { type: 'button', 'aria-pressed': String(filter.panel === value), text: label, onclick: () => { view.panel = value; draw(); } });
-    // The farm control: one farm's points have no price in the snapshot, so the reader sets one and
-    // every row's net an hour follows. At $0 the line is the cost floor, which is a fact.
     const points = h('input', { type: 'range', id: 'points', min: '0', max: '500', step: '10', value: String(view.points), 'aria-label': 'Assumed value of one farm points, in dollars' });
-    const pointsOut = h('output', { class: 'sub', for: 'points', text: short(view.points) });
-    points.addEventListener('input', () => {
-      view.points = Number(points.value);
-      pointsOut.textContent = short(view.points);
-      for (const el of document.querySelectorAll('[data-farm]')) {
-        const slug = el.getAttribute('data-farm');
-        const p = DATA.rows.find((r) => r.slug === slug) || DATA.live.find((r) => r.slug === slug);
-        if (p) el.textContent = farmText(p);
-      }
-    });
+    const pointsOut = h('output', { class: 'sub', id: 'points-out', for: 'points', text: short(view.points) });
+    points.addEventListener('input', () => setPoints(Number(points.value)));
+    points.addEventListener('change', () => draw());
     return h('div', { class: 'controls' },
       h('div', { class: 'field' }, h('label', { for: 'q', text: 'Search' }), search),
       h('div', { class: 'field' }, h('label', { for: 'category', text: 'Category' }), select),
-      h('div', { class: 'field' }, h('span', { class: 'sub', text: 'Rows' }), h('div', { class: 'tabs' }, tab('Pre-token', 'board'), tab('Token recorded', 'live'), tab(`Ledger ${DATA.ledger.length}`, 'ledger'), h('button', { type: 'button', 'aria-pressed': String(view.watchOnly), text: 'Watchlist only', onclick: () => { view.watchOnly = !view.watchOnly; draw(); } }))),
+      h('div', { class: 'field' }, h('span', { class: 'sub', text: 'Rows' }), h('div', { class: 'tabs' }, tab('Farm desk', 'desk'), tab('Pre-token', 'board'), tab('Token recorded', 'live'), tab(`Ledger ${DATA.ledger.length}`, 'ledger'), h('button', { type: 'button', 'aria-pressed': String(view.watchOnly), text: 'Watchlist only', onclick: () => { view.watchOnly = !view.watchOnly; draw(); } }))),
       h('div', { class: 'field' }, h('label', { for: 'points', text: 'Points value, one farm' }), h('div', { class: 'inline' }, points, pointsOut)),
       h('span', { class: 'keys sub', text: '/ search, j k moves, Enter opens, Esc closes' }),
       h('span', { class: 'count', text: view.panel === 'board' ? `${visible().length} rows shown` : view.panel === 'live' ? `${DATA.live.length} token-recorded protocols` : `${DATA.ledger.length} protocols in the ledger` })
@@ -417,6 +451,92 @@
     );
   }
 
+  function deskBody(s) {
+    const csv = csvOf(s);
+    const json = JSON.stringify(deskExport(s), null, 2);
+    const download = (name, text, type) => {
+      const url = URL.createObjectURL(new Blob([text], { type }));
+      h('a', { href: url, download: name }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+    };
+    return [
+      h('div', { class: 'facts eco' },
+        h('div', { class: 'fact' }, h('span', { text: 'Cost, capital + gas' }), h('b', { text: '$' + s.cost })),
+        h('div', { class: 'fact' }, h('span', { text: 'Break-even points' }), h('b', { text: '$' + s.cost })),
+        h('div', { class: 'fact' }, h('span', { text: 'Points, at your value' }), h('b', { text: short(view.points) })),
+        h('div', { class: 'fact' }, h('span', { text: 'Net, at your value' }), h('b', { text: signed(Math.round(s.net)) })),
+        h('div', { class: 'fact' }, h('span', { text: 'Hands-on work' }), h('b', { text: s.hands.toFixed(2) + ' hours' })),
+        h('div', { class: 'fact' }, h('span', { text: 'Net an hour' }), h('b', { text: signed(s.perHour) + '/hour' }))
+      ),
+      h('div', { class: 'table-wrap' },
+        h('table', null,
+          h('caption', { class: 'sub', text: `Day by day from ${DATA.as_of}: the plan's steps on a day grid and the cost arithmetic, with the points your value. ${s.days.length} days, ${s.actions} qualifying actions.` }),
+          h('thead', null, h('tr', null, ['Day', 'Date', 'Phase', 'What happens', 'Gas', 'Cost so far', 'Points so far', 'Net'].map((t) => h('th', { scope: 'col', text: t })))),
+          h('tbody', null, s.days.map((d) => h('tr', { class: d.phase === 'hold' ? 'quiet' : '' },
+            h('td', { class: 'num', text: String(d.day) }),
+            h('td', { class: 'num', text: d.date }),
+            h('td', null, h('span', { class: 'status' + (d.phase === 'setup' || d.phase === 'claim' ? ' watch' : ''), text: d.phase })),
+            h('td', null, h('div', { text: d.action }), h('span', { class: 'sub', text: d.evidence })),
+            h('td', { class: 'num', text: d.gas_usd ? '$' + d.gas_usd : '-' }),
+            h('td', { class: 'num', text: '$' + d.cost_cum_usd }),
+            h('td', { class: 'num', text: short(d.points_cum_usd) }),
+            h('td', { class: 'num ' + (d.net_usd >= 0 ? 'pos' : 'neg'), text: signed(Math.round(d.net_usd)) })
+          )))
+        )
+      ),
+      h('div', { class: 'export-row' },
+        h('div', { class: 'inline' },
+          h('button', { class: 'button', type: 'button', text: 'Export CSV', onclick: () => download(`farm-${s.p.slug}.csv`, csv, 'text/csv') }),
+          h('button', { class: 'button', type: 'button', text: 'Export JSON', onclick: () => download(`farm-${s.p.slug}.json`, json, 'application/json') }),
+          h('span', { class: 'sub', text: `${s.days.length} day rows, exposed below as CSV` })
+        ),
+        h('textarea', { class: 'export-text', readonly: 'readonly', rows: '6', 'aria-label': 'The day table as CSV', text: csv })
+      )
+    ];
+  }
+
+  function deskPanel() {
+    const p = deskRow();
+    if (!p) return null;
+    const body = h('div', { class: 'desk-body' });
+    const holdOut = h('output', { class: 'sub', text: '' });
+    const actOut = h('output', { class: 'sub', text: '' });
+    const hold = h('input', { type: 'range', id: 'hold', min: '7', max: '120', step: '1', 'aria-label': 'Days held' });
+    const acts = h('input', { type: 'range', id: 'actions', min: '0', max: '7', step: '1', 'aria-label': 'Qualifying actions a week' });
+    const pts = h('input', { type: 'range', id: 'desk-points', min: '0', max: '500', step: '10', 'aria-label': 'Points value, one farm' });
+    const ptsOut = h('output', { class: 'sub', id: 'desk-points-out', text: '' });
+    const pick = h('select', { 'aria-label': 'Protocol' }, DATA.rows.map((r) => h('option', { value: r.slug, text: `${r.rank}. ${r.name}` })));
+    const sync = () => {
+      const s = scheduleOf(deskRow());
+      pick.value = s.p.slug;
+      hold.value = String(s.hold);
+      holdOut.textContent = s.hold + ' days';
+      acts.value = String(s.perWeek);
+      actOut.textContent = s.perWeek + ' a week';
+      pts.value = String(view.points);
+      ptsOut.textContent = short(view.points);
+      return s;
+    };
+    const update = () => { toHash(); body.replaceChildren(...deskBody(sync())); };
+    pick.addEventListener('change', () => { view.desk = pick.value; view.hold = null; update(); });
+    hold.addEventListener('input', () => { view.hold = Number(hold.value); update(); });
+    acts.addEventListener('input', () => { view.actions = Number(acts.value); update(); });
+    pts.addEventListener('input', () => { setPoints(Number(pts.value)); update(); });
+    const first = sync();
+    body.replaceChildren(...deskBody(first));
+    return h('section', { class: 'panel model desk', id: 'desk' },
+      h('h2', { text: 'Farm desk: the plan as days, the controls in your hands' }),
+      h('p', { class: 'sub', text: "Pick a protocol, hold it as long as you like, and set what a farm's points are worth. The days are the plan's own steps: the capital on day 0, one action a week, the claim at the hold, the exit a week later. The points are your assumption, never the model's claim." }),
+      h('div', { class: 'desk-controls' },
+        h('div', { class: 'field' }, h('label', { text: 'Protocol' }), pick),
+        h('div', { class: 'field' }, h('label', { for: 'hold', text: 'Days held' }), h('div', { class: 'inline' }, hold, holdOut)),
+        h('div', { class: 'field' }, h('label', { for: 'actions', text: 'Actions a week' }), h('div', { class: 'inline' }, acts, actOut)),
+        h('div', { class: 'field' }, h('label', { for: 'desk-points', text: 'Points value, one farm' }), h('div', { class: 'inline' }, pts, ptsOut))
+      ),
+      body
+    );
+  }
+
   function modelPanel() {
     const m = MODEL;
     return h('section', { class: 'panel model' },
@@ -434,55 +554,6 @@
     );
   }
 
-  // The fork: the same four brackets with the sliders' weights, ranked live. It changes nothing in
-  // the board or board.json; it is the model shown as a function a reader can turn.
-  const fork = { growth: MODEL.growth_weight, maturity: MODEL.maturity_range, reach: MODEL.reach_weight };
-  function forkPanel() {
-    const rows = DATA.rows.slice(0, 5);
-    const tableWrap = h('div');
-    const renderTable = () => {
-      if (rows.length === 0) return;
-      const shares = rows.map((r) => ({ r, v: recomputeWith(r, fork) }));
-      const top = Math.max(...shares.map((s) => s.v));
-      tableWrap.replaceChildren(h('table', null,
-        h('thead', null, h('tr', null, h('th', { scope: 'col', text: 'Protocol' }), h('th', { scope: 'col', text: 'Board value' }), h('th', { scope: 'col', text: 'Forked value' }))),
-        h('tbody', null, shares.map((s) =>
-          h('tr', null,
-            h('td', { text: s.r.name }),
-            h('td', { class: 'num', text: short(s.r.implied_value_usd) }),
-            h('td', { class: 'num' }, h('div', { class: 'implied' }, h('div', { class: 'bar', 'aria-hidden': 'true' }, h('i', { style: `width:${Math.max(3, Math.round((s.v / top) * 100))}%` })), h('span', { text: short(s.v) })))
-          )
-        ))
-      ));
-    };
-    const slider = (key, label, max) => {
-      const input = h('input', { type: 'range', min: '0', max: String(max), step: '0.05', value: String(fork[key]), 'aria-label': label });
-      const out = h('label', { text: `${label}: ${fork[key].toFixed(2)}` });
-      input.addEventListener('input', () => { fork[key] = Number(input.value); out.textContent = `${label}: ${fork[key].toFixed(2)}`; renderTable(); });
-      return h('div', { class: 'field fork-field' }, out, input);
-    };
-    renderTable();
-    return h('section', { class: 'panel model' },
-      h('h2', { text: 'Fork the model: turn the weights and watch the top five move' }),
-      h('p', { class: 'sub', text: 'This is the page\'s own copy of the formula, fed by the sliders. It changes no number in board.json and no row in the board above; it shows what the same snapshot would rank if a weight moved.' }),
-      h('div', { class: 'fork-controls' }, slider('growth', 'Growth weight', 1), slider('maturity', 'Maturity range', 1), slider('reach', 'Reach weight', 0.5)),
-      tableWrap
-    );
-  }
-
-  // recompute with a fork's weights: the same arithmetic, the weights passed in.
-  function recomputeWith(row, w) {
-    const change = row.change_7d === null || row.change_7d === undefined ? 0 : row.change_7d;
-    const growth = Math.min(MODEL.growth_cap, Math.max(MODEL.growth_floor, change));
-    const growthB = 1 + (growth / 100) * w.growth;
-    const days = row.age_days === null || row.age_days === undefined ? MODEL.unknown_age_days : row.age_days;
-    const maturityB = MODEL.maturity_floor + (Math.min(Math.max(days, 0), MODEL.maturity_days) / MODEL.maturity_days) * w.maturity;
-    const chains = Math.min((row.chains || []).length, MODEL.reach_cap);
-    const reachB = 1 + (chains / MODEL.reach_cap) * w.reach;
-    return Math.max(1, halfEven(row.tvl_usd * MODEL.base_multiple * growthB * maturityB * reachB));
-  }
-
-  // The 758 ledger: every protocol once, by bucket, the reconciliation as names instead of counts.
   const BUCKETS = ['ranked', 'token recorded', 'exchange', 'product', 'below cap'];
   function ledgerPanel() {
     const all = DATA.ledger;
@@ -519,8 +590,6 @@
     );
   }
 
-  // The proof panels: the snapshot's accounting, the weight ablation and the calibration bands.
-  // One held-out experiment: the fold count, the rank agreement and the median miss.
   function foldRow(f) {
     return h('tr', null,
       h('td', { text: f.label }),
@@ -593,7 +662,6 @@
     render();
   }
 
-  // The drawer's controls: move through the rows on screen without closing it.
   function step(dir) {
     const list = view.panel === 'board' ? visible() : DATA.live;
     const i = list.findIndex((r) => r.slug === view.open);
@@ -666,25 +734,15 @@
     }
   }
 
-  // The round's line: the public handles it was built against, and the honest limit on what that means.
-  function bracketLine() {
-    return h('section', { class: 'panel model bracket-line' },
-      h('h2', { text: 'This round: the bracket field' }),
-      h('p', { class: 'sub', text: 'Built as a long challenger against the latest make.fun entries of these handles: ' + BRACKET.join(', ') + '.' }),
-      h('p', { class: 'sub', text: 'Their entries are theirs and are not copied here, and no score is read from a handle. The leap is the work itself: the board, the brackets, the dated farm plans, the ghost accounting, the ablation, and the LOO and walk-forward calibration, all recomputable from the snapshot.' })
-    );
-  }
-
   function draw() {
     mount.replaceChildren();
     const shell = h('div', { class: 'shell' });
-    // A filter is a request for rows: the cover stays on the unfiltered landing only.
     const filtering = view.query.trim() !== '' || view.category !== 'all' || view.watchOnly || view.panel !== 'board';
     shell.append(masthead());
-    if (!filtering) shell.append(cover(), bracketLine());
+    if (!filtering) shell.append(cover());
     shell.append(bar(view));
-    // #panel=ledger opens the 758 ledger first, for a link straight to the accounting.
-    if (view.panel === 'board') shell.append(boardTable(), ledgerPanel(), modelPanel(), forkPanel(), proofPanel());
+    if (view.panel === 'board') shell.append(deskPanel(), boardTable(), proofPanel(), ledgerPanel(), modelPanel());
+    else if (view.panel === 'desk') shell.append(deskPanel(), proofPanel());
     else if (view.panel === 'ledger') shell.append(ledgerPanel(), modelPanel(), proofPanel());
     else shell.append(liveTable());
     mount.append(shell);
@@ -695,7 +753,6 @@
 
   fromHash();
   draw();
-  // Keys: / focuses the search, j and k move, Enter steps, Esc closes. A field keeps its own keys.
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && drawer.open) { drawer.close(); return; }
     const t = e.target;
