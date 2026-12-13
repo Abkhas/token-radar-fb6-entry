@@ -1,14 +1,15 @@
-// Radar model, version 2: one sealed snapshot in, one ranked board out.
+// Radar model, version 3: one sealed snapshot in, one ranked board out.
 //
 // Formula (the "merging bracket"), evaluated per protocol and then merged across the field:
 //
 //   base      = tvl_usd * BASE_MULTIPLE
 //   growthB   = 1 + clamp(change_7d, GROWTH_FLOOR, GROWTH_CAP) / 100 * GROWTH_WEIGHT
 //   maturityB = MATURITY_FLOOR + min(age_days, MATURITY_DAYS) / MATURITY_DAYS * MATURITY_RANGE
-//   implied   = max(1, roundHalfEven(base * growthB * maturityB))
+//   reachB    = 1 + min(chains, REACH_CAP) / REACH_CAP * REACH_WEIGHT
+//   implied   = max(1, roundHalfEven(base * growthB * maturityB * reachB))
 //
 // The merge step is a total order on (implied, slug), so equal values never trade places on a rerun.
-// Nothing here reads a protocol's name for a score: the same three brackets score every row.
+// Nothing here reads a protocol's name for a score: the same four brackets score every row.
 
 /** One protocol, exactly as the sealed snapshot records it. */
 export interface SnapshotProtocol {
@@ -43,9 +44,11 @@ export interface ModelConstants {
   maturity_range: number;
   maturity_days: number;
   unknown_age_days: number;
+  reach_weight: number;
+  reach_cap: number;
 }
 
-/** The weights a row is scored with: TVL sets the base, growth scales it, age scales the seal. */
+/** The weights a row is scored with: TVL sets the base, growth and age scale it, chains widen it. */
 export const MODEL: ModelConstants = {
   base_multiple: 0.3,
   growth_weight: 0.5,
@@ -55,13 +58,18 @@ export const MODEL: ModelConstants = {
   maturity_range: 0.5,
   maturity_days: 1460,
   unknown_age_days: 365,
+  reach_weight: 0.1,
+  reach_cap: 6,
 };
 
 /** The label the dashboard and the rules quote. */
-export const MODEL_VERSION = 'radar-2-bracket';
+export const MODEL_VERSION = 'radar-3-bracket';
 
-/** One row's ceiling, the gate's own bound on implied value. */
-export const IMPLIED_CAP_USD = 100_000_000_000_000;
+/**
+ * One row's ceiling on implied value. The gate bounds implied_value_usd at 1e17; this stays a decade
+ * under it so the bracket merge never rounds a row onto the bound.
+ */
+export const IMPLIED_CAP_USD = 10_000_000_000_000_000;
 
 /** Pre-token rows added below the watchlist, by TVL: the radar's reach past the floor. */
 export const EARLY_ROWS = 320;
@@ -95,7 +103,7 @@ export interface BoardRow {
   token_status: 'pre-token';
   age_days: number | null;
   implied_value_usd: number;
-  brackets: { base_usd: number; growth: number; maturity: number };
+  brackets: { base_usd: number; growth: number; maturity: number; reach: number };
   model: {
     base_multiple: number;
     growth_pct: number;
@@ -240,23 +248,31 @@ export function maturityBracket(age: number | null, model: ModelConstants): { ag
   return { age: used, mult: model.maturity_floor + earned * model.maturity_range };
 }
 
-/** The three brackets of one protocol, and the implied value they merge into. */
+/** The reach bracket: the chains a protocol runs on, capped, as a small widening. */
+export function reachBracket(chains: number, model: ModelConstants): { chains: number; mult: number } {
+  const used = Math.min(Math.max(chains, 0), model.reach_cap);
+  return { chains: used, mult: 1 + (used / model.reach_cap) * model.reach_weight };
+}
+
+/** The four brackets of one protocol, and the implied value they merge into. */
 export function impliedValue(
   protocol: SnapshotProtocol,
   asOf: string,
   model: ModelConstants,
-): { implied: number; base: number; growthPct: number; growthMult: number; maturityMult: number; age: number | null } {
+): { implied: number; base: number; growthPct: number; growthMult: number; maturityMult: number; reachMult: number; age: number | null } {
   const age = ageDays(asOf, protocol.listed_at);
   const growth = growthBracket(protocol.change_7d, model);
   const maturity = maturityBracket(age, model);
+  const reach = reachBracket(protocol.chains.length, model);
   const base = protocol.tvl_usd * model.base_multiple;
-  const merged = base * growth.mult * maturity.mult;
+  const merged = base * growth.mult * maturity.mult * reach.mult;
   return {
     implied: Math.min(IMPLIED_CAP_USD, Math.max(1, roundHalfEven(merged))),
     base: roundHalfEven(base),
     growthPct: growth.pct,
     growthMult: growth.mult,
     maturityMult: maturity.mult,
+    reachMult: reach.mult,
     age,
   };
 }
@@ -322,7 +338,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     token_status: 'pre-token' as const,
     age_days: s.age,
     implied_value_usd: s.implied,
-    brackets: { base_usd: s.base, growth: round4(s.growthMult), maturity: round4(s.maturityMult) },
+    brackets: { base_usd: s.base, growth: round4(s.growthMult), maturity: round4(s.maturityMult), reach: round4(s.reachMult) },
     model: {
       base_multiple: model.base_multiple,
       growth_pct: s.growthPct,
@@ -521,6 +537,7 @@ export function ablation(snapshot: Snapshot, model: ModelConstants): AblationRow
     { name: 'maturity off', change: `maturity_range ${model.maturity_range} to 0`, model: { ...model, maturity_range: 0 } },
     { name: 'base off', change: `base_multiple ${model.base_multiple} to 1`, model: { ...model, base_multiple: 1 } },
     { name: 'age unknown', change: `unknown_age_days ${model.unknown_age_days} to 730`, model: { ...model, unknown_age_days: 730 } },
+    { name: 'reach off', change: `reach_weight ${model.reach_weight} to 0`, model: { ...model, reach_weight: 0 } },
   ];
   return variants.map((v) => {
     const { churn, top10 } = compareRanks(base, rankMap(buildBoard(snapshot, v.model)));

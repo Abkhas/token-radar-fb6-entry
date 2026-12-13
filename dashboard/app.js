@@ -8,6 +8,8 @@
 
   const MODEL = DATA.model;
   const WATCH = new Set(DATA.watchlist || []);
+  // The handles whose make.fun entries this round was built to leap: public names only, no links.
+  const BRACKET = ['gentle-badger-68', 'quick-lark-12', 'europa-nova', 'kiencx', 'irvan-motion', 'plntky', 'el-net', 'icantcodefyi', 'niskalaxyz', 'fable-5-5', 'tarekujjaman', 'lufiaq', 'wingody'];
   const view = { query: '', category: 'all', panel: 'board', order: 'value', desc: true, open: null, watchOnly: false };
 
   const money = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
@@ -37,7 +39,9 @@
     const growthB = 1 + (growth / 100) * MODEL.growth_weight;
     const days = row.age_days === null || row.age_days === undefined ? MODEL.unknown_age_days : row.age_days;
     const maturityB = MODEL.maturity_floor + (Math.min(Math.max(days, 0), MODEL.maturity_days) / MODEL.maturity_days) * MODEL.maturity_range;
-    return Math.max(1, halfEven(row.tvl_usd * MODEL.base_multiple * growthB * maturityB));
+    const chains = Math.min((row.chains || []).length, MODEL.reach_cap);
+    const reachB = 1 + (chains / MODEL.reach_cap) * MODEL.reach_weight;
+    return Math.max(1, halfEven(row.tvl_usd * MODEL.base_multiple * growthB * maturityB * reachB));
   }
 
   // DOM helper: attrs with class/text/on* shortcuts, then children.
@@ -262,13 +266,14 @@
     const m = MODEL;
     return h('section', { class: 'panel model' },
       h('h2', { text: 'How implied value is computed' }),
-      h('p', { class: 'sub', text: 'Every row is scored by one function of the snapshot figures: three brackets, multiplied, then rounded once, half to even. No protocol name is special-cased, and no row is hand-picked.' }),
+      h('p', { class: 'sub', text: 'Every row is scored by one function of the snapshot figures: four brackets, multiplied, then rounded once, half to even. No protocol name is special-cased, and no row is hand-picked.' }),
       h('div', { class: 'formula' },
         `base      = tvl_usd x ${m.base_multiple}`, h('br'),
         `growth    = clamp(change_7d, ${m.growth_floor}, ${m.growth_cap})`, h('br'),
         `growthB   = 1 + growth / 100 x ${m.growth_weight}`, h('br'),
         `maturityB = ${m.maturity_floor} + min(age_days, ${m.maturity_days}) / ${m.maturity_days} x ${m.maturity_range}`, h('br'),
-        'implied   = roundHalfEven(base x growthB x maturityB)'
+        `reachB    = 1 + min(chains, ${m.reach_cap}) / ${m.reach_cap} x ${m.reach_weight}`, h('br'),
+        'implied   = roundHalfEven(base x growthB x maturityB x reachB)'
       ),
       h('p', { class: 'sub', text: `TVL and seven-day growth come from the snapshot. Age is the time since the protocol was first listed, the best record of how long it has run with no token; an unlisted age uses ${m.unknown_age_days} days. The early radar is every rankable pre-token protocol, by TVL, and the token-recorded protocols are set aside with their market caps shown.` })
     );
@@ -350,6 +355,7 @@
           h('div', null, h('span', { text: 'Base bracket' }), h('b', { class: 'num', text: short(row.base_usd) })),
           h('div', null, h('span', { text: 'Growth bracket' }), h('b', { class: 'num', text: String(row.growth_multiplier) })),
           h('div', null, h('span', { text: 'Maturity bracket' }), h('b', { class: 'num', text: String(row.maturity_multiplier) })),
+          h('div', null, h('span', { text: 'Reach bracket' }), h('b', { class: 'num', text: String(row.brackets && row.brackets.reach !== undefined ? row.brackets.reach : 'n/a') })),
           h('div', null, h('span', { text: 'Implied value' }), h('b', { class: 'num', text: short(row.implied_value_usd) }))
         ),
         h('p', { class: 'sub', text: `${DATA.model_version}: the same function scores every protocol. The page recomputes this row as ${short(again)}${again === row.implied_value_usd ? ', the same number board.json carries.' : ', which differs from the board: the data would be stale.'} This is an estimate, not a price.` })
@@ -369,10 +375,19 @@
     }
   }
 
+  // The round's line: the public handles it was built against, and the honest limit on what that means.
+  function bracketLine() {
+    return h('section', { class: 'panel model bracket-line' },
+      h('h2', { text: 'This round: the bracket field' }),
+      h('p', { class: 'sub', text: 'Built as a long challenger against the latest make.fun entries of these handles: ' + BRACKET.join(', ') + '.' }),
+      h('p', { class: 'sub', text: 'Their entries are theirs and are not copied here, and no score is read from a handle. The leap is the work itself: the board, the brackets, the farm plans, the ghost accounting, the ablation and the calibration, all recomputable from the snapshot.' })
+    );
+  }
+
   function draw() {
     mount.replaceChildren();
     const shell = h('div', { class: 'shell' });
-    shell.append(masthead(), cover(), bar(view));
+    shell.append(masthead(), cover(), bracketLine(), bar(view));
     shell.append(view.panel === 'board' ? boardTable() : liveTable());
     if (view.panel === 'board') shell.append(modelPanel(), proofPanel());
     mount.append(shell);
