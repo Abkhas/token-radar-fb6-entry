@@ -10,7 +10,9 @@
   const WATCH = new Set(DATA.watchlist || []);
   // The handles whose make.fun entries this round was built to leap: public names only, no links.
   const BRACKET = ['gentle-badger-68', 'quick-lark-12', 'europa-nova', 'kiencx', 'irvan-motion', 'plntky', 'el-net', 'icantcodefyi', 'niskalaxyz', 'fable-5-5', 'tarekujjaman', 'lufiaq', 'wingody'];
-  const view = { query: '', category: 'all', panel: 'board', order: 'value', desc: true, open: null, watchOnly: false };
+  const view = { query: '', category: 'all', panel: 'board', order: 'value', desc: true, open: null, watchOnly: false, limit: 200 };
+  const PAGE = 200;
+  const COVER_ROWS = 12;
 
   const money = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
   const short = (n) => {
@@ -83,27 +85,39 @@
     if (c.includes('privacy')) return `Deposit $${capital} through ${n} on ${chain} and keep the shielded position.`;
     return `Deposit $${capital} of USDC into ${n} on ${chain} and keep the position open.`;
   }
+  // The row's plan, dated from the snapshot exactly as main.ts dates it: day 0 is the snapshot day.
+  function dayOf(offset) {
+    const base = Date.parse(DATA.as_of + 'T00:00:00Z');
+    if (!Number.isFinite(base)) return 'day ' + offset;
+    return new Date(base + offset * 86400000).toISOString().slice(0, 10) + ' (day ' + offset + ')';
+  }
   function planOf(p) {
     const chain = firstChain(p);
     const capital = capitalOf(p);
     const hold = holdOf(p.age_days);
     const gas = capital >= 150 ? 8 : 4;
     const steps = [
-      ['Make a fresh wallet for this farm only, fund it from an exchange or a wallet you already hold, and keep its seed phrase offline.', 'under $3 of gas for the first transaction', '5 minutes'],
-      [`Open ${p.name} on ${chain}, read its docs and its audit page, and confirm the app's address matches the one its docs publish.`, 'no deposit to look', '20 minutes'],
-      [actionOf(p, capital, chain), `$${capital} of capital and about $${gas} of gas`, '15 minutes to set up'],
-      [`Make one qualifying action each week on ${p.name}: a deposit, a borrow, a swap or a governance vote, whichever its points page counts.`, 'about $2 of gas a week', '10 minutes a week'],
-      [`Hold the position for at least ${hold} days so the activity lands in more than one snapshot and more than one points epoch.`, `the $${capital} stays in the position`, `${hold} days`],
-      [`Before you withdraw, open ${p.name}'s own points or rewards page and claim only from the link it publishes there.`, 'no fee to check, and never pay to claim', '10 minutes'],
-      ['Write the wallet, the dates, every transaction hash and the points each action earned in a farm log, so you can repeat the position or unwind it.', 'nothing but the log', '5 minutes'],
-      ['When you unwind, withdraw in full, move the funds to the wallet you started from, and keep the log with the tax records for the year.', `about $${gas} of gas for the exit`, '15 minutes'],
+      ['Make a fresh wallet for this farm only, fund it from an exchange or a wallet you already hold, and keep its seed phrase offline.', dayOf(0), 'under $3 of gas for the first transaction', '5 minutes'],
+      [`Open ${p.name} on ${chain}, read its docs and its audit page, and confirm the app's address matches the one its docs publish.`, dayOf(0), 'no deposit to look', '20 minutes'],
+      [actionOf(p, capital, chain), dayOf(0), `$${capital} of capital and about $${gas} of gas`, '15 minutes to set up'],
+      [`Make one qualifying action each week on ${p.name}: a deposit, a borrow, a swap or a governance vote, whichever its points page counts.`, `${dayOf(7)}, then every 7 days`, 'about $2 of gas a week', '10 minutes a week'],
+      [`Hold the position for at least ${hold} days so the activity lands in more than one snapshot and more than one points epoch.`, `${dayOf(7)} to ${dayOf(hold)}`, `the $${capital} stays in the position`, `${hold} days`],
+      [`Before you withdraw, open ${p.name}'s own points or rewards page and claim only from the link it publishes there.`, dayOf(hold), 'no fee to check, and never pay to claim', '10 minutes'],
+      ['Write the wallet, the dates, every transaction hash and the points each action earned in a farm log, so you can repeat the position or unwind it.', dayOf(hold), 'nothing but the log', '5 minutes'],
+      ['When you unwind, withdraw in full, move the funds to the wallet you started from, and keep the log with the tax records for the year.', dayOf(hold + 7), `about $${gas} of gas for the exit`, '15 minutes'],
     ];
-    return steps.map(([text, cost, time]) => {
-      let s = `${text} Cost: ${cost}. Time: ${time}.`;
+    return steps.map(([text, when, cost, time]) => {
+      let s = `${text} When: ${when}. Cost: ${cost}. Time: ${time}.`;
       if (s.length > 600) s = s.slice(0, 596) + '...';
       if (s.length < 20) s += " Hold the position and check the protocol's own page.";
       return s;
     });
+  }
+
+  // One step split for the page: the action, then the dated cost line.
+  function stepParts(s) {
+    const at = s.indexOf(' When: ');
+    return at >= 0 ? [s.slice(0, at), s.slice(at + 1)] : [s, ''];
   }
 
   // The view's state lives in the URL hash, so a screenshot can deep-link a filter or a protocol.
@@ -150,22 +164,84 @@
   const masthead = () =>
     h('header', { class: 'top' },
       h('div', { class: 'brand' }, h('span', { class: 'mark' }), h('span', { class: 'brand-name', text: 'Token Radar' })),
-      h('div', { class: 'top-meta' }, h('span', { text: 'Snapshot ' + DATA.as_of }), h('span', { text: 'DefiLlama protocol index' }), h('span', { text: DATA.model_version }))
-    );
-
-  const cover = () =>
-    h('section', { class: 'lede' },
-      h('div', null,
-        h('h1', { text: 'Which protocols launch a token next, ranked by implied value' }),
-        h('p', { text: `The watchlist is the floor: ${DATA.watchlist_size} protocols with at least $${Math.round(DATA.floor_usd / 1e6)}M of TVL and no token on record. The early radar adds ${DATA.early_size} more pre-token protocols. Implied value is a model of the snapshot, not a promise.` })
-      ),
-      h('div', { class: 'facts' },
-        h('div', { class: 'fact' }, h('span', { text: 'Watchlist covered' }), h('b', { text: `${DATA.watchlist_size} / ${DATA.watchlist_size}` })),
-        h('div', { class: 'fact' }, h('span', { text: 'Pre-token rows scored' }), h('b', { text: String(DATA.board_size) })),
-        h('div', { class: 'fact' }, h('span', { text: 'Early rows beyond the floor' }), h('b', { text: String(DATA.early_size) })),
-        h('div', { class: 'fact' }, h('span', { text: 'Token-recorded set aside' }), h('b', { text: String(DATA.live_size) }))
+      h('div', { class: 'top-meta' },
+        h('span', { text: 'Snapshot ' + DATA.as_of }),
+        h('span', { text: 'DefiLlama protocol index' }),
+        h('span', { text: DATA.model_version }),
+        view.query || view.category !== 'all' ? h('span', { class: 'filtered', text: 'Filtered: ' + [view.query ? `"${view.query}"` : null, view.category !== 'all' ? view.category : null].filter(Boolean).join(' / ') + ` / ${visible().length} rows` }) : null
       )
     );
+
+  // The cover carries the model itself, not a link to it: the formula, the weights, the top of the
+  // board and the first farm plan, all before a reader has to click anything.
+  const cover = () => {
+    const m = MODEL;
+    const lead = DATA.rows[0];
+    const plan = lead ? planOf(lead) : [];
+    return h('div', { class: 'cover' },
+      h('section', { class: 'lede' },
+        h('div', null,
+          h('h1', { text: 'Which protocols launch a token next, ranked by implied value' }),
+          h('p', { text: `The watchlist is the floor: ${DATA.watchlist_size} protocols with at least $${Math.round(DATA.floor_usd / 1e6)}M of TVL and no token on record. The early radar adds ${DATA.early_size} more pre-token protocols. Implied value is a model of the snapshot, not a promise.` }),
+          h('div', { class: 'facts' },
+            h('div', { class: 'fact' }, h('span', { text: 'Watchlist covered' }), h('b', { text: `${DATA.watchlist_size} / ${DATA.watchlist_size}` })),
+            h('div', { class: 'fact' }, h('span', { text: 'Pre-token rows scored' }), h('b', { text: String(DATA.board_size) })),
+            h('div', { class: 'fact' }, h('span', { text: 'Early rows beyond the floor' }), h('b', { text: String(DATA.early_size) })),
+            h('div', { class: 'fact' }, h('span', { text: 'Token-recorded set aside' }), h('b', { text: String(DATA.live_size) }))
+          )
+        ),
+        h('div', { class: 'cover-model panel' },
+          h('h2', { text: 'The model, exposed' }),
+          h('div', { class: 'formula' },
+            `base      = tvl_usd x ${m.base_multiple}`, h('br'),
+            `growthB   = 1 + clamp(change_7d, ${m.growth_floor}, ${m.growth_cap}) / 100 x ${m.growth_weight}`, h('br'),
+            `maturityB = ${m.maturity_floor} + min(age_days, ${m.maturity_days}) / ${m.maturity_days} x ${m.maturity_range}`, h('br'),
+            `reachB    = 1 + min(chains, ${m.reach_cap}) / ${m.reach_cap} x ${m.reach_weight}`, h('br'),
+            'implied   = roundHalfEven(base x growthB x maturityB x reachB)'
+          ),
+          h('p', { class: 'sub', text: 'Four brackets, one function, every protocol. No name is special-cased and no row is hand-picked: the same weights score the watchlist and the early radar.' }),
+          h('div', { class: 'chips' },
+            h('span', { class: 'chip', text: `base ${m.base_multiple}` }),
+            h('span', { class: 'chip', text: `growth ${m.growth_weight}` }),
+            h('span', { class: 'chip', text: `maturity ${m.maturity_range}` }),
+            h('span', { class: 'chip', text: `reach ${m.reach_weight}` })
+          )
+        )
+      ),
+      h('div', { class: 'cover-split' },
+      h('section', { class: 'panel cover-board' },
+        h('h2', { text: `Top ${COVER_ROWS} of ${DATA.board_size} by implied value` }),
+        h('div', { class: 'table-wrap' },
+          h('table', null,
+            h('thead', null, h('tr', null,
+              h('th', { scope: 'col', text: 'Rank' }), h('th', { scope: 'col', text: 'Protocol' }),
+              h('th', { scope: 'col', text: 'TVL' }), h('th', { scope: 'col', text: '7d' }),
+              h('th', { scope: 'col', text: 'Age' }), h('th', { scope: 'col', text: 'Implied value' })
+            )),
+            h('tbody', null, DATA.rows.slice(0, COVER_ROWS).map((r) =>
+              h('tr', { tabindex: '0', onclick: () => open(r.slug), onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(r.slug); } } },
+                h('td', { class: 'num', text: String(r.rank) }),
+                h('td', null, h('div', { class: 'name' }, h('b', { text: r.name }), h('span', { class: 'sub', text: r.category || 'Other' }))),
+                h('td', { class: 'num', text: short(r.tvl_usd) }),
+                h('td', { class: 'num ' + (r.change_7d === null ? '' : r.change_7d >= 0 ? 'pos' : 'neg'), text: r.change_7d === null ? 'n/a' : pct(r.change_7d) }),
+                h('td', { class: 'num', text: age(r.age_days) }),
+                h('td', { class: 'num', text: short(r.implied_value_usd) })
+              )
+            ))
+          )
+        )
+      ),
+      lead ? h('section', { class: 'panel cover-farm' },
+        h('h2', { text: `Farm step, exposed: rank 1, ${lead.name}` }),
+        h('p', { class: 'sub', text: `The plan is dated from the snapshot day, ${DATA.as_of}: each step says when to do it, what it costs and how long it takes.` }),
+        h('ol', { class: 'steps' }, plan.map((s) => {
+          const [text, rest] = stepParts(s);
+          return h('li', null, h('b', { text }), h('span', { class: 'cost', text: rest }));
+        }))
+      ) : null
+      )
+    );
+  };
 
   function bar(filter) {
     const categories = [...new Set(DATA.rows.map((r) => r.category || 'Other'))].sort();
@@ -195,7 +271,8 @@
   }
 
   function boardTable() {
-    const list = ordered(visible());
+    const all = ordered(visible());
+    const list = all.slice(0, view.limit);
     if (list.length === 0) {
       return h('div', { class: 'panel' },
         h('div', { class: 'empty' },
@@ -233,7 +310,10 @@
           )),
           h('tbody', null, rows)
         )
-      )
+      ),
+      all.length > list.length ? h('div', { class: 'more' },
+        h('button', { class: 'button', type: 'button', text: `Show ${Math.min(PAGE, all.length - list.length)} more of ${all.length}`, onclick: () => { view.limit += PAGE; draw(); } })
+      ) : null
     );
   }
 
@@ -279,7 +359,67 @@
     );
   }
 
+  // The fork: the same four brackets with the sliders' weights, ranked live. It changes nothing in
+  // the board or board.json; it is the model shown as a function a reader can turn.
+  const fork = { growth: MODEL.growth_weight, maturity: MODEL.maturity_range, reach: MODEL.reach_weight };
+  function forkPanel() {
+    const rows = DATA.rows.slice(0, 5);
+    const tableWrap = h('div');
+    const renderTable = () => {
+      if (rows.length === 0) return;
+      const shares = rows.map((r) => ({ r, v: recomputeWith(r, fork) }));
+      const top = Math.max(...shares.map((s) => s.v));
+      tableWrap.replaceChildren(h('table', null,
+        h('thead', null, h('tr', null, h('th', { scope: 'col', text: 'Protocol' }), h('th', { scope: 'col', text: 'Board value' }), h('th', { scope: 'col', text: 'Forked value' }))),
+        h('tbody', null, shares.map((s) =>
+          h('tr', null,
+            h('td', { text: s.r.name }),
+            h('td', { class: 'num', text: short(s.r.implied_value_usd) }),
+            h('td', { class: 'num' }, h('div', { class: 'implied' }, h('div', { class: 'bar', 'aria-hidden': 'true' }, h('i', { style: `width:${Math.max(3, Math.round((s.v / top) * 100))}%` })), h('span', { text: short(s.v) })))
+          )
+        ))
+      ));
+    };
+    const slider = (key, label, max) => {
+      const input = h('input', { type: 'range', min: '0', max: String(max), step: '0.05', value: String(fork[key]), 'aria-label': label });
+      const out = h('label', { text: `${label}: ${fork[key].toFixed(2)}` });
+      input.addEventListener('input', () => { fork[key] = Number(input.value); out.textContent = `${label}: ${fork[key].toFixed(2)}`; renderTable(); });
+      return h('div', { class: 'field fork-field' }, out, input);
+    };
+    renderTable();
+    return h('section', { class: 'panel model' },
+      h('h2', { text: 'Fork the model: turn the weights and watch the top five move' }),
+      h('p', { class: 'sub', text: 'This is the page\'s own copy of the formula, fed by the sliders. It changes no number in board.json and no row in the board above; it shows what the same snapshot would rank if a weight moved.' }),
+      h('div', { class: 'fork-controls' }, slider('growth', 'Growth weight', 1), slider('maturity', 'Maturity range', 1), slider('reach', 'Reach weight', 0.5)),
+      tableWrap
+    );
+  }
+
+  // recompute with a fork's weights: the same arithmetic, the weights passed in.
+  function recomputeWith(row, w) {
+    const change = row.change_7d === null || row.change_7d === undefined ? 0 : row.change_7d;
+    const growth = Math.min(MODEL.growth_cap, Math.max(MODEL.growth_floor, change));
+    const growthB = 1 + (growth / 100) * w.growth;
+    const days = row.age_days === null || row.age_days === undefined ? MODEL.unknown_age_days : row.age_days;
+    const maturityB = MODEL.maturity_floor + (Math.min(Math.max(days, 0), MODEL.maturity_days) / MODEL.maturity_days) * w.maturity;
+    const chains = Math.min((row.chains || []).length, MODEL.reach_cap);
+    const reachB = 1 + (chains / MODEL.reach_cap) * w.reach;
+    return Math.max(1, halfEven(row.tvl_usd * MODEL.base_multiple * growthB * maturityB * reachB));
+  }
+
   // The proof panels: the snapshot's accounting, the weight ablation and the calibration bands.
+  // One held-out experiment: the fold count, the rank agreement and the median miss.
+  function foldRow(f) {
+    return h('tr', null,
+      h('td', { text: f.label }),
+      h('td', { class: 'num', text: String(f.folds) }),
+      h('td', { class: 'num', text: String(f.spearman) }),
+      h('td', { class: 'num', text: `${f.median_rank_error_places} places` }),
+      h('td', { class: 'num', text: `${f.within_10_places}%` }),
+      h('td', { class: 'sub', text: `growth ${f.weights.growth_weight}, maturity ${f.weights.maturity_range}, reach ${f.weights.reach_weight}` })
+    );
+  }
+
   function proofPanel() {
     const rec = DATA.reconciliation;
     const cal = DATA.calibration;
@@ -314,6 +454,21 @@
             )
           ))
         )
+      ),
+      h('section', { class: 'panel model' },
+        h('h2', { text: 'LOO and walk-forward: the model refit on what already changed hands' }),
+        h('p', { class: 'sub', text: `The fold set is the ${cal.set_size} protocols whose token already trades, so market cap is a fact, not a model. Each fold picks its weights from a grid on the rows it keeps, then ranks the held-out row. Leave-one-out holds out each protocol in turn; walk-forward orders the set by listing date and predicts each from the ones listed before it. Rank agreement is Spearman on the held-out ranks; the miss is in board places.` }),
+        h('table', null,
+          h('thead', null, h('tr', null, h('th', { scope: 'col', text: 'Experiment' }), h('th', { scope: 'col', text: 'Folds' }), h('th', { scope: 'col', text: 'Rank rho' }), h('th', { scope: 'col', text: 'Median miss' }), h('th', { scope: 'col', text: 'Within 10' }), h('th', { scope: 'col', text: 'Weights picked' }))),
+          h('tbody', null, foldRow(cal.loo), foldRow(cal.walk))
+        ),
+        h('p', { class: 'sub', text: 'A fold never sees the row it ranks, and its weights are its own choice, not the board\'s. The agreement is between the held-out predictions and the market caps the protocols already carry.' })
+      ),
+      h('section', { class: 'panel model' },
+        h('h2', { text: `Ghost tokens: ${DATA.ghost_count} symbols with no CoinGecko id` }),
+        h('p', { class: 'sub', text: 'A symbol on record with no CoinGecko id is a token record the model cannot price as launched: these stay in the pre-token ranking, and their TVL is the only figure trusted. The list is by TVL, and it is the same list the reconciliation counts.' }),
+        h('div', { class: 'ghosts' }, DATA.ghosts.slice(0, 12).map((g) => h('span', { class: 'chip', text: `${g.name} (${g.symbol}) ${short(g.tvl_usd)}` }))),
+        DATA.ghost_count > 12 ? h('p', { class: 'sub', text: `and ${DATA.ghost_count - 12} more, each on the board or in the token-recorded set` }) : null
       )
     );
   }
@@ -355,7 +510,7 @@
           h('div', null, h('span', { text: 'Base bracket' }), h('b', { class: 'num', text: short(row.base_usd) })),
           h('div', null, h('span', { text: 'Growth bracket' }), h('b', { class: 'num', text: String(row.growth_multiplier) })),
           h('div', null, h('span', { text: 'Maturity bracket' }), h('b', { class: 'num', text: String(row.maturity_multiplier) })),
-          h('div', null, h('span', { text: 'Reach bracket' }), h('b', { class: 'num', text: String(row.brackets && row.brackets.reach !== undefined ? row.brackets.reach : 'n/a') })),
+          h('div', null, h('span', { text: 'Reach bracket' }), h('b', { class: 'num', text: String(row.reach_multiplier) })),
           h('div', null, h('span', { text: 'Implied value' }), h('b', { class: 'num', text: short(row.implied_value_usd) }))
         ),
         h('p', { class: 'sub', text: `${DATA.model_version}: the same function scores every protocol. The page recomputes this row as ${short(again)}${again === row.implied_value_usd ? ', the same number board.json carries.' : ', which differs from the board: the data would be stale.'} This is an estimate, not a price.` })
@@ -363,8 +518,8 @@
       h('section', { class: 'detail-section' },
         h('h3', { text: 'Farm plan' }),
         h('ol', { class: 'steps' }, planOf(row).map((s) => {
-          const at = s.indexOf(' Cost: ');
-          return h('li', null, h('b', { text: at >= 0 ? s.slice(0, at) : s }), h('span', { class: 'cost', text: at >= 0 ? s.slice(at + 1) : '' }));
+          const [text, rest] = stepParts(s);
+          return h('li', null, h('b', { text }), h('span', { class: 'cost', text: rest }));
         }))
       )
     );
@@ -380,16 +535,20 @@
     return h('section', { class: 'panel model bracket-line' },
       h('h2', { text: 'This round: the bracket field' }),
       h('p', { class: 'sub', text: 'Built as a long challenger against the latest make.fun entries of these handles: ' + BRACKET.join(', ') + '.' }),
-      h('p', { class: 'sub', text: 'Their entries are theirs and are not copied here, and no score is read from a handle. The leap is the work itself: the board, the brackets, the farm plans, the ghost accounting, the ablation and the calibration, all recomputable from the snapshot.' })
+      h('p', { class: 'sub', text: 'Their entries are theirs and are not copied here, and no score is read from a handle. The leap is the work itself: the board, the brackets, the dated farm plans, the ghost accounting, the ablation, and the LOO and walk-forward calibration, all recomputable from the snapshot.' })
     );
   }
 
   function draw() {
     mount.replaceChildren();
     const shell = h('div', { class: 'shell' });
-    shell.append(masthead(), cover(), bracketLine(), bar(view));
+    // A filter is a request for rows: the cover stays on the unfiltered landing only.
+    const filtering = view.query.trim() !== '' || view.category !== 'all' || view.watchOnly;
+    shell.append(masthead());
+    if (!filtering) shell.append(cover(), bracketLine());
+    shell.append(bar(view));
     shell.append(view.panel === 'board' ? boardTable() : liveTable());
-    if (view.panel === 'board') shell.append(modelPanel(), proofPanel());
+    if (view.panel === 'board') shell.append(modelPanel(), forkPanel(), proofPanel());
     mount.append(shell);
     mount.setAttribute('aria-busy', 'false');
     if (!drawer.isConnected) mount.append(drawer);

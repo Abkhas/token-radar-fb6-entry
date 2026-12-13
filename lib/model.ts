@@ -1,4 +1,5 @@
-// Radar model, version 3: one sealed snapshot in, one ranked board out.
+// Radar model, version 4: one sealed snapshot in, one ranked board out, and the checks that keep
+// every number on the page honest: reconciliation, ablation, and LOO / walk-forward calibration.
 //
 // Formula (the "merging bracket"), evaluated per protocol and then merged across the field:
 //
@@ -63,7 +64,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The label the dashboard and the rules quote. */
-export const MODEL_VERSION = 'radar-3-bracket';
+export const MODEL_VERSION = 'radar-4-loo';
 
 /**
  * One row's ceiling on implied value. The gate bounds implied_value_usd at 1e17; this stays a decade
@@ -80,9 +81,10 @@ export const LIVE_ROWS = 24;
 /** Token-recorded protocols with no market cap the live view lists by TVL. */
 export const PENDING_ROWS = 18;
 
-/** One step of a farm plan: the action, what it costs, how long it takes. */
+/** One step of a farm plan: the action, when to do it, what it costs, how long it takes. */
 export interface FarmStep {
   text: string;
+  when: string;
   cost: string;
   time: string;
 }
@@ -130,6 +132,8 @@ export interface RadarRow {
   base_usd: number;
   growth_multiplier: number;
   maturity_multiplier: number;
+  reach_multiplier: number;
+  farm_steps: string[];
 }
 
 /** A token-recorded protocol: its market cap is a fact, so it is set aside from the ranking. */
@@ -143,6 +147,15 @@ export interface LiveRow {
   change_7d: number | null;
   status: 'trades' | 'recorded';
   symbol: string | null;
+}
+
+/** A protocol that carries a symbol but no CoinGecko id: a token record that may be a ghost. */
+export interface GhostRow {
+  slug: string;
+  name: string;
+  symbol: string;
+  mcap_usd: number | null;
+  tvl_usd: number;
 }
 
 /** The accounting of the snapshot: every protocol is one of these, and they sum to the total. */
@@ -176,11 +189,33 @@ export interface CalibrationBand {
   median_age_days: number | null;
 }
 
-/** The calibration of the board: its bands, and how far the score is from a pure TVL order. */
+/** The weights a calibration fold refits. */
+export interface FoldWeights {
+  growth_weight: number;
+  maturity_range: number;
+  reach_weight: number;
+}
+
+/** One calibration experiment: held-out folds, and how close each held-out rank came. */
+export interface FoldResult {
+  label: 'leave-one-out' | 'walk-forward';
+  folds: number;
+  spearman: number;
+  median_rank_error_pct: number;
+  median_rank_error_places: number;
+  within_10_pct: number;
+  within_10_places: number;
+  weights: FoldWeights;
+}
+
+/** The calibration of the board: its bands, how far the score is from a pure TVL order, and the held-out folds. */
 export interface Calibration {
   spearman_tvl: number;
   top10_tvl_shared: number;
   bands: CalibrationBand[];
+  set_size: number;
+  loo: FoldResult;
+  walk: FoldResult;
 }
 
 /** The page's whole dataset. */
@@ -199,6 +234,8 @@ export interface RadarData {
   reconciliation: Reconciliation;
   ablation: AblationRow[];
   calibration: Calibration;
+  ghosts: GhostRow[];
+  ghost_count: number;
 }
 
 /** The snapshot is not one this model can score. */
@@ -346,7 +383,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
       maturity_multiplier: round4(s.maturityMult),
       age_days: s.age,
     },
-    farm_steps: farmSteps(s.p, s.age).map(stepText),
+    farm_steps: farmSteps(s.p, s.age, snapshot.as_of).map(stepText),
   }));
 }
 
@@ -355,9 +392,9 @@ function compareSlug(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/** A step as one string, within the gate's 20..600 characters. */
+/** A step as one string, within the gate's 20..600 characters; the date is kept where it fits. */
 export function stepText(step: FarmStep): string {
-  let s = `${step.text} Cost: ${step.cost}. Time: ${step.time}.`;
+  let s = `${step.text} When: ${step.when}. Cost: ${step.cost}. Time: ${step.time}.`;
   if (s.length > 600) s = `${s.slice(0, 596)}...`;
   if (s.length < 20) s = `${s} Hold the position and check the protocol's own page.`;
   return s;
@@ -404,21 +441,28 @@ function actionFor(p: SnapshotProtocol, capital: number, chain: string): string 
   return `Deposit $${capital} of USDC into ${name} on ${chain} and keep the position open.`;
 }
 
-/** The farm plan: eight steps derived from the protocol's record, never from a list of names. */
-export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
+/** A day of the plan, dated from the snapshot: "2026-11-21 (day 7)", or just the offset with no date. */
+function dayOf(asOf: string, offset: number): string {
+  const base = Date.parse(`${asOf}T00:00:00Z`);
+  if (!Number.isFinite(base)) return `day ${offset}`;
+  return `${new Date(base + offset * DAY_MS).toISOString().slice(0, 10)} (day ${offset})`;
+}
+
+/** The farm plan: eight dated steps derived from the protocol's record, never from a list of names. */
+export function farmSteps(p: SnapshotProtocol, age: number | null, asOf: string): FarmStep[] {
   const chain = chainOf(p);
   const capital = capitalFor(p);
   const hold = holdDaysFor(age);
   const gas = capital >= 150 ? 8 : 4;
   return [
-    { text: 'Make a fresh wallet for this farm only, fund it from an exchange or a wallet you already hold, and keep its seed phrase offline.', cost: 'under $3 of gas for the first transaction', time: '5 minutes' },
-    { text: `Open ${p.name} on ${chain}, read its docs and its audit page, and confirm the app's address matches the one its docs publish.`, cost: 'no deposit to look', time: '20 minutes' },
-    { text: actionFor(p, capital, chain), cost: `$${capital} of capital and about $${gas} of gas`, time: '15 minutes to set up' },
-    { text: `Make one qualifying action each week on ${p.name}: a deposit, a borrow, a swap or a governance vote, whichever its points page counts.`, cost: 'about $2 of gas a week', time: '10 minutes a week' },
-    { text: `Hold the position for at least ${hold} days so the activity lands in more than one snapshot and more than one points epoch.`, cost: `the $${capital} stays in the position`, time: `${hold} days` },
-    { text: `Before you withdraw, open ${p.name}'s own points or rewards page and claim only from the link it publishes there.`, cost: 'no fee to check, and never pay to claim', time: '10 minutes' },
-    { text: 'Write the wallet, the dates, every transaction hash and the points each action earned in a farm log, so you can repeat the position or unwind it.', cost: 'nothing but the log', time: '5 minutes' },
-    { text: 'When you unwind, withdraw in full, move the funds to the wallet you started from, and keep the log with the tax records for the year.', cost: `about $${gas} of gas for the exit`, time: '15 minutes' },
+    { text: 'Make a fresh wallet for this farm only, fund it from an exchange or a wallet you already hold, and keep its seed phrase offline.', when: dayOf(asOf, 0), cost: 'under $3 of gas for the first transaction', time: '5 minutes' },
+    { text: `Open ${p.name} on ${chain}, read its docs and its audit page, and confirm the app's address matches the one its docs publish.`, when: dayOf(asOf, 0), cost: 'no deposit to look', time: '20 minutes' },
+    { text: actionFor(p, capital, chain), when: dayOf(asOf, 0), cost: `$${capital} of capital and about $${gas} of gas`, time: '15 minutes to set up' },
+    { text: `Make one qualifying action each week on ${p.name}: a deposit, a borrow, a swap or a governance vote, whichever its points page counts.`, when: `${dayOf(asOf, 7)}, then every 7 days`, cost: 'about $2 of gas a week', time: '10 minutes a week' },
+    { text: `Hold the position for at least ${hold} days so the activity lands in more than one snapshot and more than one points epoch.`, when: `${dayOf(asOf, 7)} to ${dayOf(asOf, hold)}`, cost: `the $${capital} stays in the position`, time: `${hold} days` },
+    { text: `Before you withdraw, open ${p.name}'s own points or rewards page and claim only from the link it publishes there.`, when: dayOf(asOf, hold), cost: 'no fee to check, and never pay to claim', time: '10 minutes' },
+    { text: 'Write the wallet, the dates, every transaction hash and the points each action earned in a farm log, so you can repeat the position or unwind it.', when: dayOf(asOf, hold), cost: 'nothing but the log', time: '5 minutes' },
+    { text: 'When you unwind, withdraw in full, move the funds to the wallet you started from, and keep the log with the tax records for the year.', when: dayOf(asOf, hold + 7), cost: `about $${gas} of gas for the exit`, time: '15 minutes' },
   ];
 }
 
@@ -459,6 +503,8 @@ export function radarRow(row: BoardRow): RadarRow {
     base_usd: row.brackets.base_usd,
     growth_multiplier: row.model.growth_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
+    reach_multiplier: row.brackets.reach,
+    farm_steps: row.farm_steps,
   };
 }
 
@@ -467,6 +513,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
   const board = buildBoard(snapshot, model);
   const live = liveRows(snapshot);
   const watch = new Set(snapshot.watchlist);
+  const ghosts = ghostRows(snapshot);
   const radar: RadarData = {
     as_of: snapshot.as_of,
     source: snapshot.source,
@@ -481,7 +528,9 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     live,
     reconciliation: reconcile(snapshot, board),
     ablation: ablation(snapshot, model),
-    calibration: calibrate(board),
+    calibration: calibrate(board, snapshot),
+    ghosts,
+    ghost_count: ghosts.length,
   };
   return { board, radar };
 }
@@ -504,6 +553,14 @@ export function reconcile(snapshot: Snapshot, board: BoardRow[]): Reconciliation
   }
   counts.reconciled = counts.ranked + counts.token_recorded + counts.exchange + counts.product + counts.below_cap === counts.protocols;
   return counts;
+}
+
+/** The ghost tokens: a symbol on record with no CoinGecko id, listed by TVL. The model never prices one as launched. */
+export function ghostRows(snapshot: Snapshot): GhostRow[] {
+  return snapshot.protocols
+    .filter((p) => p.symbol !== null && p.gecko_id === null)
+    .sort((a, b) => b.tvl_usd - a.tvl_usd || compareSlug(a.slug, b.slug))
+    .map((p) => ({ slug: p.slug, name: p.name, symbol: p.symbol!, mcap_usd: p.mcap_usd, tvl_usd: p.tvl_usd }));
 }
 
 /** Ranks by slug: the baseline the ablations are measured against. */
@@ -553,12 +610,127 @@ function median(values: number[]): number | null {
   return sorted.length % 2 === 0 ? (sorted[mid - 1]! + sorted[mid]!) / 2 : sorted[mid]!;
 }
 
+/** Ranks of values, 1 = highest, equal values sharing their average rank. */
+function ranksDesc(values: number[]): number[] {
+  const order = values.map((v, i) => ({ v, i })).sort((a, b) => b.v - a.v || a.i - b.i);
+  const out = new Array<number>(values.length).fill(0);
+  let start = 0;
+  while (start < order.length) {
+    let end = start;
+    while (end + 1 < order.length && order[end + 1]!.v === order[start]!.v) end++;
+    const rank = (start + end) / 2 + 1;
+    for (let k = start; k <= end; k++) out[order[k]!.i] = rank;
+    start = end + 1;
+  }
+  return out;
+}
+
+/** Spearman's rank correlation of two aligned value lists; 1 when there is nothing to correlate. */
+function spearmanOf(a: number[], b: number[]): number {
+  const n = a.length;
+  if (n < 2) return 1;
+  const ra = ranksDesc(a);
+  const rb = ranksDesc(b);
+  let d2 = 0;
+  for (let i = 0; i < n; i++) {
+    const d = ra[i]! - rb[i]!;
+    d2 += d * d;
+  }
+  return 1 - (6 * d2) / (n * (n * n - 1));
+}
+
+/** The weight grid a fold chooses from: the three weights that can move the order. */
+const WEIGHT_GRID = { growth: [0.25, 0.5, 0.75], maturity: [0.25, 0.5, 0.75], reach: [0, 0.1, 0.2] } as const;
+
+/** One protocol's four bracket inputs, precomputed so a fold's fit stays cheap. */
+interface FoldFeature { base: number; growthPct: number; maturityEarned: number; reachShare: number }
+
+function foldFeature(p: SnapshotProtocol, asOf: string): FoldFeature {
+  const age = ageDays(asOf, p.listed_at);
+  const used = age ?? MODEL.unknown_age_days;
+  return {
+    base: p.tvl_usd * MODEL.base_multiple,
+    growthPct: Math.min(MODEL.growth_cap, Math.max(MODEL.growth_floor, p.change_7d ?? 0)),
+    maturityEarned: Math.min(Math.max(used, 0), MODEL.maturity_days) / MODEL.maturity_days,
+    reachShare: Math.min(Math.max(p.chains.length, 0), MODEL.reach_cap) / MODEL.reach_cap,
+  };
+}
+
+/** The implied value of one feature row under one weight set, by the same arithmetic as impliedValue. */
+function foldValue(f: FoldFeature, w: FoldWeights): number {
+  const growthB = 1 + (f.growthPct / 100) * w.growth_weight;
+  const maturityB = MODEL.maturity_floor + f.maturityEarned * w.maturity_range;
+  const reachB = 1 + f.reachShare * w.reach_weight;
+  return Math.max(1, roundHalfEven(f.base * growthB * maturityB * reachB));
+}
+
+/** The grid weights that best explain the target's order on the training rows, ties to the first. */
+function fitWeights(features: FoldFeature[], target: number[]): FoldWeights {
+  let best: FoldWeights = { growth_weight: MODEL.growth_weight, maturity_range: MODEL.maturity_range, reach_weight: MODEL.reach_weight };
+  let bestRho = -Infinity;
+  for (const growth_weight of WEIGHT_GRID.growth) {
+    for (const maturity_range of WEIGHT_GRID.maturity) {
+      for (const reach_weight of WEIGHT_GRID.reach) {
+        const w: FoldWeights = { growth_weight, maturity_range, reach_weight };
+        const rho = spearmanOf(features.map((f) => foldValue(f, w)), target);
+        if (rho > bestRho + 1e-12) {
+          bestRho = rho;
+          best = w;
+        }
+      }
+    }
+  }
+  return best;
+}
+
+/** One fold: the rows it fits on, and the row it predicts. */
+interface Fold { train: number[]; test: number }
+
+const round1 = (n: number): number => Math.round(n * 10) / 10;
+const round3 = (n: number): number => Math.round(n * 1000) / 1000;
+
+/** Run a set of folds, refit each on its training rows, and score the held-out predictions. */
+function runFolds(label: FoldResult['label'], features: FoldFeature[], target: number[], folds: Fold[]): FoldResult {
+  const actual = ranksDesc(target);
+  const predicted = new Array<number>(features.length).fill(0);
+  const picked: FoldWeights[] = [];
+  for (const fold of folds) {
+    const w = fitWeights(fold.train.map((i) => features[i]!), fold.train.map((i) => target[i]!));
+    picked.push(w);
+    // The held-out row's rank among every row, scored with this fold's own weights.
+    const ranks = ranksDesc(features.map((f) => foldValue(f, w)));
+    predicted[fold.test] = ranks[fold.test]!;
+  }
+  const tested = folds.map((f) => f.test);
+  const predRanks = tested.map((i) => predicted[i]!);
+  const actRanks = tested.map((i) => actual[i]!);
+  const errors = predRanks.map((p, k) => Math.abs(p - actRanks[k]!));
+  const sortedErrors = errors.slice().sort((a, b) => a - b);
+  return {
+    label,
+    folds: folds.length,
+    spearman: round3(spearmanOf(predRanks, actRanks)),
+    median_rank_error_places: round1(median(sortedErrors) ?? 0),
+    within_10_places: round1((100 * errors.filter((e) => e <= 10).length) / Math.max(1, errors.length)),
+    weights: {
+      growth_weight: median(picked.map((w) => w.growth_weight)) ?? MODEL.growth_weight,
+      maturity_range: median(picked.map((w) => w.maturity_range)) ?? MODEL.maturity_range,
+      reach_weight: median(picked.map((w) => w.reach_weight)) ?? MODEL.reach_weight,
+    },
+  };
+}
+
 /**
  * The calibration: five bands from the top of the board down, each with the rows it holds and their
  * median TVL, growth and age, plus the rank correlation with a pure TVL order. A score that only
  * repeated TVL's order would show rho 1 and every band's median TVL falling in step.
+ *
+ * Then the held-out folds: the model's brackets are refit on protocols whose token already trades,
+ * where market cap is a fact, and asked to rank the protocol left out. LOO holds out each one in
+ * turn; walk-forward sorts them by listing date and predicts each from the ones listed before it.
+ * The weights are the fold's own choice from the grid, and the errors are in board places.
  */
-export function calibrate(board: BoardRow[]): Calibration {
+export function calibrate(board: BoardRow[], snapshot: Snapshot): Calibration {
   const n = board.length;
   const byTvl = new Map<string, number>();
   board.slice().sort((a, b) => b.tvl_usd - a.tvl_usd || compareSlug(a.slug, b.slug)).forEach((r, i) => byTvl.set(r.slug, i + 1));
@@ -586,7 +758,25 @@ export function calibrate(board: BoardRow[]): Calibration {
       median_age_days: median(ages),
     });
   }
-  return { spearman_tvl: Math.round(spearman * 1000) / 1000, top10_tvl_shared: top10, bands };
+
+  // The fold set: protocols whose token already trades, so market cap is a fact and not a model.
+  const set = snapshot.protocols
+    .filter((p) => p.category !== 'CEX' && p.mcap_usd !== null && p.mcap_usd > 0)
+    .sort((a, b) => compareSlug(a.slug, b.slug));
+  const features = set.map((p) => foldFeature(p, snapshot.as_of));
+  const target = set.map((p) => p.mcap_usd!);
+  const indices = set.map((_, i) => i);
+  const MIN_TRAIN = 30;
+  const empty: FoldResult = { label: 'leave-one-out', folds: 0, spearman: 0, median_rank_error_places: 0, within_10_places: 0, weights: { growth_weight: MODEL.growth_weight, maturity_range: MODEL.maturity_range, reach_weight: MODEL.reach_weight } };
+  const loo = set.length > MIN_TRAIN + 1
+    ? runFolds('leave-one-out', features, target, indices.map((i) => ({ train: indices.filter((j) => j !== i), test: i })))
+    : empty;
+  const dated = set.map((p, i) => ({ i, at: p.listed_at ?? '9999-12-31' })).sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.i - b.i));
+  const walk = dated.length > MIN_TRAIN
+    ? runFolds('walk-forward', features, target, dated.slice(MIN_TRAIN).map((d, k) => ({ train: dated.slice(0, MIN_TRAIN + k).map((x) => x.i), test: d.i })))
+    : { ...empty, label: 'walk-forward' };
+
+  return { spearman_tvl: round3(spearman), top10_tvl_shared: top10, bands, set_size: set.length, loo, walk };
 }
 
 /** The snapshot out of a file's text, refused unless it has the shape the model scores. */
