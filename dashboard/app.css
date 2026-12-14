@@ -138,10 +138,15 @@ tbody tr:last-child td { border-bottom: 0; }
 .inline input[type="range"] { width: 120px; accent-color: var(--accent); }
 .inline output { font-family: var(--font-num); min-width: 48px; }
 .keys { align-self: center; }
-.desk-controls { display: grid; grid-template-columns: 1.4fr 1fr 1fr 1fr; gap: var(--space-4); align-items: end; }
+.desk-controls { display: grid; grid-template-columns: 2fr 1fr; gap: var(--space-4); align-items: end; }
 .desk-controls .inline input[type="range"] { width: 100%; }
 .desk-controls select { width: 100%; }
 .desk-controls output { white-space: nowrap; }
+.row-controls { max-height: 480px; overflow-y: auto; border-top: 1px solid var(--border); }
+.row-controls caption { padding: var(--space-3) 0; text-align: left; }
+.row-controls input[type="range"] { width: 110px; accent-color: var(--accent); }
+.row-controls output { min-width: 44px; }
+.row-controls td { white-space: nowrap; }
 .desk { min-width: 0; }
 .desk-body { display: grid; gap: var(--space-3); min-width: 0; }
 .desk .facts { grid-template-columns: repeat(3, minmax(0, 1fr)); padding-left: 0; border-left: 0; border-top: 0; }
